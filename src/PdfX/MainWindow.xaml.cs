@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IShellHost
         Root.LayoutUpdated += (_, _) => UpdatePassthrough();
         Root.ActualThemeChanged += (_, _) => OnSettingsChanged();
         InitializeInput();
+        InitializeUpdates();
 
         Closed += OnClosed;
     }

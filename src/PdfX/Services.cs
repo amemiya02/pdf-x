@@ -21,6 +21,20 @@ internal static class Services
         SyncTex = new SyncTexBridge();
     }
 
+    private static HttpClient? _http;
+
+    /// <summary>The one HTTP client, created on first use: the app is offline until it checks for updates.</summary>
+    public static HttpClient Http => _http ??= CreateHttp();
+
+    private static HttpClient CreateHttp()
+    {
+        // Each call brings its own deadline or cancellation; a large download must not hit a blanket timeout.
+        var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        var version = typeof(Services).Assembly.GetName().Version ?? new Version(0, 1, 0);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"pdf-x/{version.ToString(3)}");
+        return http;
+    }
+
     public static Task FlushAsync() => Task.WhenAll(
         Settings.FlushAsync(), Session.FlushAsync(), Recent.FlushAsync(), Notes.FlushAsync());
 }

@@ -53,6 +53,10 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] public partial double TabWidth { get; set; } = 180;
     [ObservableProperty] public partial string ZoomLabel { get; set; } = "100%";
 
+    /// <summary>The newer version waiting to be installed ("0.2.0"), or empty.</summary>
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasUpdate))] public partial string UpdateVersion { get; set; } = "";
+    public bool HasUpdate => UpdateVersion.Length > 0;
+
     [ObservableProperty] public partial bool IsSidebarOpen { get; set; }
     [ObservableProperty] public partial double SidebarWidth { get; set; }
     [ObservableProperty] public partial SidebarPanel Panel { get; set; }

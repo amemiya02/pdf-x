@@ -53,6 +53,23 @@ public static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // An update that was cut off mid-way left a mix of two builds: put the previous one
+        // back and start over from it, before anything else in the folder is loaded.
+        if (UpdateInstaller.Recover(AppContext.BaseDirectory) && Environment.ProcessPath is { } self)
+        {
+            try
+            {
+                var again = new System.Diagnostics.ProcessStartInfo(self) { UseShellExecute = false };
+                foreach (string arg in args) again.ArgumentList.Add(arg);
+                System.Diagnostics.Process.Start(again)?.Dispose();
+                return 0;
+            }
+            catch (Exception)
+            {
+                // Could not relaunch: carry on in this process.
+            }
+        }
+
         Launch = LaunchArguments.Parse(args, Environment.CurrentDirectory);
 
         // One window per user session: a second launch forwards its files and exits, which is

@@ -7,6 +7,7 @@ global using PdfX.Workspace.Recent;
 global using PdfX.Workspace.Settings;
 global using PdfX.Workspace.SyncTex;
 global using PdfX.Workspace.Vim;
+global using PdfX.Workspace.Updates;
 
 // PdfX.Workspace.Session and PdfX.Viewer both define ZoomMode and ViewAnchor (persisted DTO vs
 // live value), so the session types come in by alias instead of by namespace.

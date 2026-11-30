@@ -4,6 +4,15 @@ All notable changes to pdf-x are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-11-30
+
+### Added
+
+- Update check against the project's GitHub releases, about once a day or on demand, with an
+  **Update** button in the title bar when a newer version exists.
+- One-click install: the release is downloaded, verified against its published SHA-256,
+  swapped in place, and the app restarts with the session restored. Can be turned off.
+
 ## [0.1.0] - 2026-11-30
 
 The first release.
@@ -24,4 +33,5 @@ The first release.
 - A start page that shows recent documents by their first page.
 - English and Simplified Chinese, following Windows by default.
 
+[0.1.1]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.1
 [0.1.0]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.0

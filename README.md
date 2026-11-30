@@ -75,6 +75,19 @@ The builds are not code-signed yet, so Windows SmartScreen may ask for confirmat
 time. pdf-x does not register itself as the default PDF app; to use it that way, right-click a
 PDF, choose **Open with → Choose another app**, and browse to `pdf-x.exe`.
 
+### Updates
+
+When a newer release is published, an **Update** button appears in the title bar. Click it,
+choose **Install and restart**, and pdf-x downloads the release, checks it against the SHA-256
+that GitHub publishes for it, replaces its own files and reopens your documents where you were.
+You can also check at any time from **⋯ → Check for updates…**. If an update is cut off
+half-way, the next start puts the previous version back.
+
+The check is the only time pdf-x uses the network: one request to the GitHub releases API,
+about once a day, carrying nothing but the app's version. Turn it off under
+**⋯ → Check for updates automatically**. If pdf-x cannot write to its own folder, it offers
+the download page instead.
+
 ### Command line
 
 ```powershell
@@ -103,6 +116,7 @@ your highlights live in `%LOCALAPPDATA%\pdf-x`; set `PDFX_DATA_DIR` to keep them
 | **LaTeX** | SyncTeX inverse and forward search, using the `synctex` tool of an installed TeX Live or MiKTeX |
 | **Sessions** | Restores tabs and reading positions; a second launch joins the open window (`--new-window` opts out) |
 | **Languages** | English, 简体中文 |
+| **Updates** | Checks GitHub for a new release about once a day and installs it in place with one click |
 
 ### Shortcuts
 
@@ -209,7 +223,7 @@ Native AOT, x64), not a controlled benchmark:
 | Process start to window | about 0.3 s | 0.25 s |
 | Empty window, working set | about 120 MB | 40 MB |
 | 100-page document open | about 190–230 MB | 60 MB |
-| Download size | about 34 MB zipped, 84 MB extracted | — |
+| Download size | about 35 MB zipped, 87 MB extracted | — |
 
 The memory goals are not met. An empty WinUI 3 window already costs about 115 MB before any
 document is open, and the rest has not been profiled yet.

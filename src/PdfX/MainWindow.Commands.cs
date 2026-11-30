@@ -52,6 +52,7 @@ public sealed partial class MainWindow
         new("reveal", Strings.ShowInExplorer, "", "", ["explorer", "folder", "reveal", "资源管理器", "文件夹"], () => { if (ViewModel.ActiveTab is { } t) RevealInExplorer(t.FilePath); }),
         new("copy.path", Strings.CopyPath, "", "", ["copy", "path", "路径"], () => { if (ViewModel.ActiveTab is { } t) CopyText(t.FilePath, Strings.CopiedPath); }),
         new("help.keys", Strings.KeyboardShortcuts, "", "F1", ["keyboard", "shortcuts", "help", "快捷键", "帮助"], () => _ = ShowShortcutsAsync(), NeedsDocument: false),
+        new("update.check", Strings.CheckForUpdates, "\uE895", "", ["update", "upgrade", "version", "release", "更新", "升级", "版本"], () => _ = CheckForUpdatesAsync(manual: true), NeedsDocument: false),
         new("about", Strings.About, "", "", ["about", "version", "关于"], () => _ = ShowAboutAsync(), NeedsDocument: false),
     ];
 
@@ -367,11 +368,13 @@ public sealed partial class MainWindow
 
         AddToggle(items, Strings.HoverPreviews, settings.HoverPreviews, () => Services.Settings.Update(s => s.HoverPreviews = !s.HoverPreviews));
         AddToggle(items, Strings.VimKeys, settings.VimKeys, () => Services.Settings.Update(s => s.VimKeys = !s.VimKeys));
+        AddToggle(items, Strings.AutoCheckUpdates, settings.CheckForUpdates, () => Services.Settings.Update(s => s.CheckForUpdates = !s.CheckForUpdates));
         items.Add(new MenuFlyoutSeparator());
 
         if (tab is not null) AddItem(items, Strings.ExportNotes, () => _ = ExportNotesAsync());
         AddItem(items, Strings.FullScreen, ToggleFullScreen, "F11");
         AddItem(items, Strings.KeyboardShortcuts, () => _ = ShowShortcutsAsync(), "F1");
+        AddItem(items, Strings.CheckForUpdates, () => _ = CheckForUpdatesAsync(manual: true));
         AddItem(items, Strings.About, () => _ = ShowAboutAsync());
     }
 

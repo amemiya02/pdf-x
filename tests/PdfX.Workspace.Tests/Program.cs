@@ -71,6 +71,7 @@ internal static class Program
         VimTests.Register();
         SyncTexTests.Register();
         LaunchTests.Register();
+        UpdateTests.Register();
         return await T.RunAllAsync();
     }
 }

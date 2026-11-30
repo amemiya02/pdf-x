@@ -18,7 +18,7 @@ public partial class App : Application
         };
     }
 
-    private static void Log(Exception exception)
+    internal static void Log(Exception exception)
     {
         try
         {

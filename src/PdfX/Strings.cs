@@ -213,6 +213,34 @@ public static class Strings
         "为 Windows 打造的原生高速 PDF 阅读器。\n基于 WinUI 3、Win2D 与 PDFium 构建。");
     public static string VersionFormat => T("Version {0}", "版本 {0}");
 
+    // Updates
+    public static string UpdateChip => T("Update", "更新");
+    public static string UpdateChipTip => T("A new version of pdf-x is available", "pdf-x 有新版本");
+    public static string CheckForUpdates => T("Check for updates…", "检查更新…");
+    public static string AutoCheckUpdates => T("Check for updates automatically", "自动检查更新");
+    public static string CheckingForUpdates => T("Checking for updates…", "正在检查更新…");
+    public static string UpToDateFormat => T("pdf-x {0} is the latest version", "pdf-x {0} 已是最新版本");
+    public static string UpdateCheckFailed => T("Couldn’t check for updates", "无法检查更新");
+    public static string UpdateAvailableFormat => T("pdf-x {0} is available", "pdf-x {0} 已发布");
+    public static string UpdateCurrentFormat => T("You have version {0}.", "当前版本为 {0}。");
+    public static string ReleaseNotes => T("View on GitHub", "在 GitHub 上查看");
+    public static string InstallAndRestart => T("Install and restart", "安装并重启");
+    public static string OpenDownloadPage => T("Open download page", "打开下载页面");
+    public static string UpdateNoPackage => T(
+        "This release has no download that pdf-x can verify, so it has to be installed by hand.",
+        "此版本没有 pdf-x 可以校验的下载文件，需要手动安装。");
+    public static string UpdateNotWritable => T(
+        "pdf-x can’t write to the folder it runs from, so this update has to be installed by hand.",
+        "pdf-x 无法写入自己所在的文件夹，需要手动安装此更新。");
+    public static string UpdatingToFormat => T("Updating to pdf-x {0}", "正在更新到 pdf-x {0}");
+    public static string DownloadingFormat => T("Downloading… {0}%", "正在下载… {0}%");
+    public static string Installing => T("Installing…", "正在安装…");
+    public static string UpdateFailedTitle => T("The update couldn’t be installed", "更新未能安装");
+    public static string UpdateFailedBody => T(
+        "pdf-x is unchanged. You can download the new version from its release page instead.",
+        "pdf-x 没有任何改动。你可以改从发布页面下载新版本。");
+    public static string UpdatedToFormat => T("Updated to pdf-x {0}", "已更新到 pdf-x {0}");
+
     // Commands that only appear in the palette and the shortcut sheet
     public static string GoToPage => T("Go to page…", "跳转到页码…");
     public static string Back => T("Back", "返回");

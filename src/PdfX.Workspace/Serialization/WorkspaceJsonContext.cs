@@ -21,6 +21,7 @@ namespace PdfX.Workspace.Serialization;
 [JsonSerializable(typeof(RecentFilesData))]
 [JsonSerializable(typeof(DocumentNotes))]
 [JsonSerializable(typeof(GlobalMarksData))]
+[JsonSerializable(typeof(PdfX.Workspace.Updates.GitHubRelease))]
 public sealed partial class WorkspaceJsonContext : JsonSerializerContext
 {
 }

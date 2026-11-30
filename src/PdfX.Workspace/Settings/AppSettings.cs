@@ -121,6 +121,18 @@ public sealed class AppSettings : IVersionedDocument
     /// <summary>Show link/reference previews on hover.</summary>
     public bool HoverPreviews { get; set; } = true;
 
+    /// <summary>Look for a newer release on GitHub about once a day.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
+    /// <summary>When the releases feed was last read successfully (UTC).</summary>
+    public DateTime? LastUpdateCheckUtc { get; set; }
+
+    /// <summary>The newest released version seen by the last check, e.g. "0.2.0".</summary>
+    public string? KnownLatestVersion { get; set; }
+
+    /// <summary>The version that last ran with this data, used to notice that an update was installed.</summary>
+    public string? LastRunVersion { get; set; }
+
     /// <summary>Zoom for newly opened documents.</summary>
     public DefaultZoomMode DefaultZoom { get; set; } = DefaultZoomMode.FitWidth;
 
