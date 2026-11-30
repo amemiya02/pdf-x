@@ -1,0 +1,249 @@
+<Window x:Class="PdfX.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:PdfX"
+    xmlns:vm="using:PdfX.ViewModels"
+    xmlns:views="using:PdfX.Views"
+    xmlns:controls="using:PdfX.Controls">
+    <Window.SystemBackdrop>
+        <MicaBackdrop/>
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="Root" AllowDrop="True" DragOver="Root_DragOver" Drop="Root_Drop" DragLeave="Root_DragLeave"
+          KeyboardAcceleratorPlacementMode="Hidden">
+        <Grid.Resources>
+            <!-- Tabs are detached pills on Mica: selected = a soft raised fill, nothing else. -->
+            <Style x:Key="TabPillItem" TargetType="ListViewItem">
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0"/>
+                <Setter Property="MinWidth" Value="0"/>
+                <Setter Property="MinHeight" Value="0"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="FocusVisualMargin" Value="1"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListViewItem">
+                            <Grid Background="Transparent" Margin="2,0">
+                                <Border x:Name="Fill" CornerRadius="6" BorderThickness="1"
+                                        Background="{ThemeResource SubtleFillColorTransparentBrush}"
+                                        BorderBrush="Transparent">
+                                    <Border.BackgroundTransition>
+                                        <BrushTransition Duration="0:0:0.083"/>
+                                    </Border.BackgroundTransition>
+                                </Border>
+                                <ContentPresenter x:Name="Content" Opacity="0.72"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal"/>
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="Fill.Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+                                                <Setter Target="Content.Opacity" Value="1"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Fill.Background" Value="{ThemeResource SubtleFillColorTertiaryBrush}"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Selected">
+                                            <VisualState.Setters>
+                                                <Setter Target="Fill.Background" Value="{ThemeResource TabSelectedFillBrush}"/>
+                                                <Setter Target="Fill.BorderBrush" Value="{ThemeResource TabSelectedStrokeBrush}"/>
+                                                <Setter Target="Content.Opacity" Value="1"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="PointerOverSelected">
+                                            <VisualState.Setters>
+                                                <Setter Target="Fill.Background" Value="{ThemeResource TabSelectedFillBrush}"/>
+                                                <Setter Target="Fill.BorderBrush" Value="{ThemeResource TabSelectedStrokeBrush}"/>
+                                                <Setter Target="Content.Opacity" Value="1"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="PressedSelected">
+                                            <VisualState.Setters>
+                                                <Setter Target="Fill.Background" Value="{ThemeResource TabSelectedFillBrush}"/>
+                                                <Setter Target="Fill.BorderBrush" Value="{ThemeResource TabSelectedStrokeBrush}"/>
+                                                <Setter Target="Content.Opacity" Value="1"/>
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </Grid.Resources>
+
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="SidebarColumn" Width="0"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="{StaticResource TitleBarRowHeight}"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- The whole top strip drags the window; interactive chrome is layered above it. -->
+        <Border x:Name="DragRegion" Grid.ColumnSpan="2" Background="Transparent"/>
+
+        <!-- Sidebar: full height, straight on Mica, like a macOS source list. -->
+        <views:SidebarView x:Name="Sidebar" Grid.RowSpan="2" Visibility="Collapsed"
+                           ViewModel="{x:Bind ViewModel}"/>
+
+        <!-- Title row: tabs on the left, a handful of controls on the right. -->
+        <Grid x:Name="TitleRow" Grid.Column="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="ToggleInset" Width="52"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition x:Name="CaptionInset" Width="138"/>
+            </Grid.ColumnDefinitions>
+
+            <Grid Grid.Column="1" x:Name="TabArea" SizeChanged="TabArea_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <ListView x:Name="TabStrip" Height="32" VerticalAlignment="Center"
+                          ItemsSource="{x:Bind ViewModel.Tabs}"
+                          SelectedItem="{x:Bind ViewModel.ActiveTab, Mode=TwoWay}"
+                          ItemContainerStyle="{StaticResource TabPillItem}"
+                          SelectionMode="Single" IsItemClickEnabled="False"
+                          CanReorderItems="True" CanDragItems="True" AllowDrop="True"
+                          ScrollViewer.HorizontalScrollMode="Disabled"
+                          ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                          ScrollViewer.VerticalScrollMode="Disabled"
+                          ScrollViewer.VerticalScrollBarVisibility="Hidden"
+                          AutomationProperties.Name="{x:Bind local:Strings.GroupTabs}">
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel Orientation="Horizontal"/>
+                        </ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
+                    <ListView.ItemContainerTransitions>
+                        <TransitionCollection>
+                            <AddDeleteThemeTransition/>
+                            <ReorderThemeTransition/>
+                        </TransitionCollection>
+                    </ListView.ItemContainerTransitions>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:DocumentTab">
+                            <Grid Width="{x:Bind Shell.TabWidth, Mode=OneWay}" Height="32" Background="Transparent"
+                                  ToolTipService.ToolTip="{x:Bind FilePath}"
+                                  PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited"
+                                  PointerPressed="Tab_PointerPressed" ContextRequested="Tab_ContextRequested">
+                                <TextBlock Text="{x:Bind Title}" FontSize="12" Margin="12,0,30,1"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                <Button Style="{StaticResource ChromeButton}" Width="20" Height="20" FontSize="8"
+                                        Content="&#xE8BB;" HorizontalAlignment="Right" Margin="0,0,6,0"
+                                        Opacity="{x:Bind CloseAffordance, Mode=OneWay}" IsTabStop="False"
+                                        Click="TabClose_Click"
+                                        ToolTipService.ToolTip="{x:Bind local:Strings.CloseTab}"
+                                        AutomationProperties.Name="{x:Bind local:Strings.CloseTab}"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <Button Grid.Column="1" x:Name="NewTabButton" Style="{StaticResource ChromeButton}"
+                        Width="32" Margin="2,0,0,0" FontSize="12" Content="&#xE710;"
+                        Command="{x:Bind ViewModel.OpenFileCommand}"
+                        Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                        ToolTipService.ToolTip="{x:Bind local:Strings.NewTab}"
+                        AutomationProperties.Name="{x:Bind local:Strings.NewTab}"/>
+            </Grid>
+
+            <StackPanel Grid.Column="2" x:Name="TitleControls" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2">
+                <StackPanel Orientation="Horizontal" Spacing="2"
+                            Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}">
+                    <Button Style="{StaticResource ChromeButton}" Content="&#xE721;"
+                            Command="{x:Bind ViewModel.FindCommand}"
+                            ToolTipService.ToolTip="{x:Bind local:Strings.Find}"
+                            AutomationProperties.Name="{x:Bind local:Strings.Find}"/>
+                    <Border Width="1" Height="16" Margin="6,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                    <Button Style="{StaticResource ChromeButton}" Width="32" FontSize="12" Content="&#xE738;"
+                            Command="{x:Bind ViewModel.ZoomOutCommand}"
+                            ToolTipService.ToolTip="{x:Bind local:Strings.ZoomOut}"
+                            AutomationProperties.Name="{x:Bind local:Strings.ZoomOut}"/>
+                    <Button x:Name="ZoomButton" Style="{StaticResource ChromeTextButton}"
+                            ToolTipService.ToolTip="{x:Bind local:Strings.ZoomMenu}"
+                            AutomationProperties.Name="{x:Bind local:Strings.ZoomMenu}">
+                        <TextBlock Text="{x:Bind ViewModel.ZoomLabel, Mode=OneWay}" FontSize="12"
+                                   Typography.NumeralAlignment="Tabular"/>
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="ZoomFlyout" Placement="BottomEdgeAlignedRight" Opening="ZoomFlyout_Opening"/>
+                        </Button.Flyout>
+                    </Button>
+                    <Button Style="{StaticResource ChromeButton}" Width="32" FontSize="12" Content="&#xE710;"
+                            Command="{x:Bind ViewModel.ZoomInCommand}"
+                            ToolTipService.ToolTip="{x:Bind local:Strings.ZoomIn}"
+                            AutomationProperties.Name="{x:Bind local:Strings.ZoomIn}"/>
+                    <Border Width="1" Height="16" Margin="6,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                </StackPanel>
+                <Button x:Name="MoreButton" Style="{StaticResource ChromeButton}" Content="&#xE712;"
+                        ToolTipService.ToolTip="{x:Bind local:Strings.More}"
+                        AutomationProperties.Name="{x:Bind local:Strings.More}">
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="MoreFlyout" Placement="BottomEdgeAlignedRight" Opening="MoreFlyout_Opening"/>
+                    </Button.Flyout>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- One sidebar toggle that never moves, whether the sidebar is open or not. -->
+        <Button x:Name="SidebarToggle" Grid.ColumnSpan="2" Style="{StaticResource ChromeButton}"
+                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
+                Content="&#xE8A0;"
+                Command="{x:Bind ViewModel.ToggleSidebarCommand}"
+                Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
+                ToolTipService.ToolTip="{x:Bind local:Strings.ToggleSidebar}"
+                AutomationProperties.Name="{x:Bind local:Strings.ToggleSidebar}"/>
+
+        <!-- The desk: documents live here. With nothing open the window is just a calm sheet of Mica. -->
+        <Grid x:Name="ContentFrame" Grid.Row="1" Grid.Column="1">
+            <!-- Rounded where it meets the sidebar and the title strip, so the document reads as a
+                 sheet laid on the window rather than a pane ruled off from it. -->
+            <Grid x:Name="Desk" Background="{ThemeResource WorkspaceBrush}"
+                  BorderBrush="{ThemeResource WorkspaceEdgeBrush}" BorderThickness="0,1,0,0"
+                  Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}">
+                <Grid x:Name="DocumentHost"/>
+            </Grid>
+            <views:WelcomeView x:Name="Welcome" ViewModel="{x:Bind ViewModel}"
+                               Visibility="{x:Bind ViewModel.ShowWelcome, Mode=OneWay}"/>
+
+            <!-- Shown while a file is dragged over the window. -->
+            <Grid x:Name="DropOverlay" Visibility="Collapsed" IsHitTestVisible="False"
+                  Background="{ThemeResource ScrimBrush}">
+                <controls:Card Style="{StaticResource FloatingSurface}" Padding="22,16,26,17"
+                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <FontIcon Glyph="&#xE896;" FontSize="18" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                        <TextBlock Text="{x:Bind local:Strings.DropToOpen}" FontSize="15" FontWeight="SemiBold"
+                                   VerticalAlignment="Center"/>
+                    </StackPanel>
+                </controls:Card>
+            </Grid>
+        </Grid>
+
+        <!-- Sidebar resize grip, straddling the seam. -->
+        <controls:Sizer x:Name="SidebarSizer" Grid.RowSpan="2" Grid.Column="1" Width="8" Margin="-4,0,0,0"
+                        HorizontalAlignment="Left" Visibility="Collapsed"
+                        DragDelta="SidebarSizer_DragDelta" DragCompleted="SidebarSizer_DragCompleted"/>
+
+        <!-- Things that float above everything: reference previews, the palette, brief notices. -->
+        <Canvas x:Name="PortalLayer" Grid.RowSpan="2" Grid.ColumnSpan="2"/>
+        <views:CommandPalette x:Name="Palette" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"/>
+        <controls:Card x:Name="Toast" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource FloatingSurface}"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,72"
+                Padding="14,8" Visibility="Collapsed" IsHitTestVisible="False">
+            <TextBlock x:Name="ToastText" FontSize="13"/>
+        </controls:Card>
+    </Grid>
+</Window>

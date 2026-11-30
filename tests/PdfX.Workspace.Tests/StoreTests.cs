@@ -1,0 +1,228 @@
+using PdfX.Workspace.Recent;
+using PdfX.Workspace.Session;
+using PdfX.Workspace.Settings;
+
+namespace PdfX.Workspace.Tests;
+
+internal static class StoreTests
+{
+    private static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(30);
+
+    public static void Register()
+    {
+        T.Add("settings: defaults", () =>
+        {
+            var s = new SettingsStore(T.TempDir()).Current;
+            T.Eq(AppTheme.System, s.Theme);
+            T.True(s.VimKeys && s.SidebarOpen && s.RestoreSession && s.SmoothScrolling && s.HoverPreviews);
+            T.True(!s.NightPaperFollowsDarkTheme && !s.RulerEnabled);
+            T.Eq(240.0, s.SidebarWidth);
+            T.Eq("code -g \"%f\":%l:%c", s.EditorCommand);
+            T.Eq(DefaultZoomMode.FitWidth, s.DefaultZoom);
+        });
+
+        T.Add("settings: round-trip, debounce, event", async () =>
+        {
+            string root = T.TempDir();
+            var store = new SettingsStore(root, Fast);
+            int events = 0;
+            AppSettings? seenOld = null;
+            store.Changed += (_, e) => { events++; seenOld = e.OldSettings; };
+            var before = store.Current;
+            store.Update(s => { s.Theme = AppTheme.Dark; s.PageAppearance = PaperTone.Sepia; s.SidebarPanel = SidebarPanel.Outline; });
+            store.Update(s => { s.VimKeys = false; s.EditorCommand = "notepad++ -n%l \"%f\""; s.DefaultZoom = DefaultZoomMode.ActualSize; });
+            T.Eq(2, events);
+            T.True(before.Theme == AppTheme.System, "snapshot must not change");
+            await store.FlushAsync();
+            T.True(File.Exists(store.FilePath));
+            T.Eq(0, Directory.GetFiles(root, "*.tmp").Length, "tmp files");
+            var reloaded = new SettingsStore(root).Current;
+            T.Eq(AppTheme.Dark, reloaded.Theme);
+            T.Eq(PaperTone.Sepia, reloaded.PageAppearance);
+            T.Eq(SidebarPanel.Outline, reloaded.SidebarPanel);
+            T.Eq(false, reloaded.VimKeys);
+            T.Eq(DefaultZoomMode.ActualSize, reloaded.DefaultZoom);
+            T.Eq("notepad++ -n%l \"%f\"", reloaded.EditorCommand);
+            T.True(File.ReadAllText(store.FilePath).Contains("\"theme\": \"Dark\""), "enums as strings, camelCase");
+        });
+
+        T.Add("settings: debounced write happens without flush", async () =>
+        {
+            string root = T.TempDir();
+            var store = new SettingsStore(root, Fast);
+            store.Update(s => s.RulerEnabled = true);
+            for (int i = 0; i < 100 && !File.Exists(store.FilePath); i++) await Task.Delay(20);
+            T.True(File.Exists(store.FilePath));
+        });
+
+        T.Add("settings: clamp", () =>
+        {
+            var store = new SettingsStore(T.TempDir(), Fast);
+            store.Update(s => s.SidebarWidth = 50);
+            T.Eq(180.0, store.Current.SidebarWidth);
+            store.Update(s => s.SidebarWidth = 9999);
+            T.Eq(480.0, store.Current.SidebarWidth);
+            store.Update(s => s.SidebarWidth = double.NaN);
+            T.Eq(240.0, store.Current.SidebarWidth);
+            store.Update(s => s.EditorCommand = "  ");
+            T.Eq(AppSettings.DefaultEditorCommand, store.Current.EditorCommand);
+        });
+
+        T.Add("settings: clamp on load", () =>
+        {
+            string root = T.TempDir();
+            File.WriteAllText(Path.Combine(root, "settings.json"), """{ "schemaVersion": 1, "sidebarWidth": 10, "theme": "Light", }""");
+            var s = new SettingsStore(root).Current;
+            T.Eq(180.0, s.SidebarWidth);
+            T.Eq(AppTheme.Light, s.Theme);
+        });
+
+        T.Add("settings: corrupt file -> defaults + .bak", () =>
+        {
+            string root = T.TempDir();
+            string path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, "{ \"theme\": \"Dark\", oops");
+            var store = new SettingsStore(root);
+            T.Eq(AppTheme.System, store.Current.Theme);
+            T.True(File.Exists(path + ".bak"));
+            T.True(!File.Exists(path));
+        });
+
+        T.Add("settings: unknown enum value -> defaults; missing version = v1; version 0 -> defaults", () =>
+        {
+            string root = T.TempDir();
+            File.WriteAllText(Path.Combine(root, "settings.json"), """{ "schemaVersion": 1, "theme": "Neon" }""");
+            T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+            File.WriteAllText(Path.Combine(root, "settings.json"), """{ "theme": "Dark" }""");
+            T.Eq(AppTheme.Dark, new SettingsStore(root).Current.Theme);
+            File.WriteAllText(Path.Combine(root, "settings.json"), """{ "schemaVersion": 0, "theme": "Dark" }""");
+            T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+            File.WriteAllText(Path.Combine(root, "settings.json"), "null");
+            T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+        });
+
+        T.Add("settings: newer schema -> defaults, file preserved as .v99.bak", () =>
+        {
+            string root = T.TempDir();
+            string path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, """{ "schemaVersion": 99, "theme": "Dark" }""");
+            T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+            T.True(File.Exists(path + ".v99.bak"));
+        });
+
+        T.Add("session: round-trip", async () =>
+        {
+            string root = T.TempDir();
+            var store = new SessionStore(root, Fast);
+            T.Eq(0, store.Load().Tabs.Count);
+            T.Eq(-1, store.Load().ActiveTabIndex);
+            var state = new SessionState
+            {
+                Window = new WindowPlacement { X = -1900, Y = 20, Width = 1600, Height = 1000, IsMaximized = true },
+                Tabs =
+                [
+                    new TabState { FilePath = @"C:\papers\a b.pdf", PageIndex = 4, X = 12.5f, Y = 300.25f, Zoom = 1.25, ZoomMode = ZoomMode.Custom },
+                    new TabState
+                    {
+                        FilePath = @"C:\papers\c.pdf", ZoomMode = ZoomMode.FitPage,
+                        SplitFilePath = @"C:\papers\c.pdf", SplitRatio = 0.3, SplitOrientation = SplitOrientation.Vertical,
+                        SplitAnchor = new ViewAnchor { PageIndex = 20, Y = 77, Zoom = 2, ZoomMode = ZoomMode.Custom },
+                    },
+                ],
+                ActiveTabIndex = 1,
+            };
+            store.Save(state);
+            state.Tabs.Clear(); // caller mutation after Save must not leak
+            await store.FlushAsync();
+            var r = store.Load();
+            T.Eq(2, r.Tabs.Count);
+            T.Eq(1, r.ActiveTabIndex);
+            T.True(r.Window.IsMaximized && r.Window.X == -1900 && r.Window.Width == 1600);
+            T.Eq(@"C:\papers\a b.pdf", r.Tabs[0].FilePath);
+            T.Eq(300.25f, r.Tabs[0].Y);
+            T.Eq(ZoomMode.Custom, r.Tabs[0].ZoomMode);
+            T.Eq(null, r.Tabs[0].SplitFilePath);
+            T.Eq(SplitOrientation.Vertical, r.Tabs[1].SplitOrientation);
+            T.Eq(0.3, r.Tabs[1].SplitRatio);
+            T.Eq(20, r.Tabs[1].SplitAnchor!.PageIndex);
+            T.Eq(0, Directory.GetFiles(root, "*.tmp").Length);
+        });
+
+        T.Add("session: corrupt -> empty", () =>
+        {
+            string root = T.TempDir();
+            File.WriteAllText(Path.Combine(root, "session.json"), "\0\0garbage");
+            T.Eq(0, new SessionStore(root).Load().Tabs.Count);
+            T.True(File.Exists(Path.Combine(root, "session.json.bak")));
+        });
+
+        T.Add("session: normalise bad values", () =>
+        {
+            string root = T.TempDir();
+            File.WriteAllText(Path.Combine(root, "session.json"),
+                """{"schemaVersion":1,"tabs":[{"filePath":"a.pdf","zoom":-3,"splitRatio":5},{"filePath":""}],"activeTabIndex":7}""");
+            var s = new SessionStore(root).Load();
+            T.Eq(1, s.Tabs.Count);
+            T.Eq(0, s.ActiveTabIndex);
+            T.Eq(1.0, s.Tabs[0].Zoom);
+            T.Eq(0.9, s.Tabs[0].SplitRatio);
+        });
+
+        T.Add("recent: order, dedupe, cap, positions, persistence", async () =>
+        {
+            string root = T.TempDir();
+            var store = new RecentFilesStore(root, Fast);
+            int changes = 0;
+            store.Changed += (_, _) => changes++;
+            for (int i = 0; i < 35; i++)
+                store.Touch(Path.Combine(root, $"doc{i}.pdf"), $"Doc {i}", 10 + i);
+            T.Eq(RecentFilesStore.MaxItems, store.Items.Count);
+            T.Eq(Path.Combine(root, "doc34.pdf"), store.Items[0].FilePath);
+            T.Eq(Path.Combine(root, "doc5.pdf"), store.Items[^1].FilePath);
+
+            store.Touch(Path.Combine(root, "DOC10.pdf")); // case-insensitive re-touch keeps metadata
+            T.Eq(RecentFilesStore.MaxItems, store.Items.Count);
+            T.Eq("Doc 10", store.Items[0].Title);
+            T.Eq(20, store.Items[0].PageCount);
+
+            store.SetPosition(Path.Combine(root, "doc10.pdf"), new ReadingPosition { PageIndex = 7, X = 1, Y = 2, Zoom = 1.5, ZoomMode = ZoomMode.Custom });
+            store.SetPosition(Path.Combine(root, "gone.pdf"), new ReadingPosition { PageIndex = 3 });
+            T.True(store.TryGetPosition(Path.Combine(root, "doc10.pdf"), out var pos));
+            T.Eq(7, pos.PageIndex);
+            T.Eq(7, store.Items[0].LastPageIndex);
+            T.True(!store.TryGetPosition(Path.Combine(root, "never.pdf"), out _));
+
+            T.True(store.Remove(Path.Combine(root, "doc34.pdf")));
+            T.True(!store.Remove(Path.Combine(root, "doc34.pdf")));
+            T.Eq(29, store.Items.Count);
+            T.Eq(36 + 1, changes);
+            await store.FlushAsync();
+
+            var reloaded = new RecentFilesStore(root);
+            T.Seq(store.Items.Select(i => i.FilePath), reloaded.Items.Select(i => i.FilePath), "order after reload");
+            T.True(reloaded.TryGetPosition(Path.Combine(root, "gone.pdf"), out var p2) && p2.PageIndex == 3);
+            T.True(reloaded.TryGetPosition(Path.Combine(root, "doc10.pdf"), out var p3) && p3.ZoomMode == ZoomMode.Custom && p3.Zoom == 1.5);
+
+            reloaded.Clear();
+            T.Eq(0, reloaded.Items.Count);
+            T.True(!reloaded.TryGetPosition(Path.Combine(root, "gone.pdf"), out _));
+        });
+
+        T.Add("recent: prune missing", async () =>
+        {
+            string root = T.TempDir();
+            string exists = Path.Combine(root, "real.pdf");
+            File.WriteAllText(exists, "%PDF-1.7");
+            var store = new RecentFilesStore(root, Fast);
+            store.Touch(Path.Combine(root, "missing1.pdf"));
+            store.Touch(exists);
+            store.Touch(Path.Combine(root, "missing2.pdf"));
+            await store.FlushAsync();
+            var reloaded = new RecentFilesStore(root, Fast);
+            T.Eq(3, reloaded.Items.Count, "constructor must not stat files");
+            T.Eq(2, await reloaded.PruneMissingAsync());
+            T.Eq(1, reloaded.Items.Count);
+            T.Eq(exists, reloaded.Items[0].FilePath);
+        });
+    }
+}

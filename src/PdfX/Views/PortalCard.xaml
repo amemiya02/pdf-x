@@ -1,0 +1,50 @@
+<UserControl x:Class="PdfX.Views.PortalCard"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:PdfX"
+    xmlns:controls="using:PdfX.Controls"
+    Width="480" Height="320" MinWidth="280" MinHeight="180">
+
+    <!-- A reference preview: the target page region in a small live viewport. The header is
+         only a strip to drag by and three actions; the content is the point. -->
+    <controls:Card x:Name="Card" Depth="48" Style="{StaticResource FloatingSurface}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="34"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <Grid x:Name="Header" Background="Transparent" Padding="12,0,4,0"
+                  PointerPressed="Header_PointerPressed" PointerMoved="Header_PointerMoved"
+                  PointerReleased="Header_PointerReleased" PointerCaptureLost="Header_PointerCaptureLost">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="Caption" Style="{StaticResource NumericCaptionText}" VerticalAlignment="Center"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ToggleButton x:Name="PinButton" Style="{StaticResource ChromeToggle}" Width="30" Height="26"
+                                  FontSize="13" Content="&#xE718;" Click="Pin_Click"
+                                  ToolTipService.ToolTip="{x:Bind local:Strings.Pin}"
+                                  AutomationProperties.Name="{x:Bind local:Strings.Pin}"/>
+                    <Button Style="{StaticResource ChromeButton}" Width="30" Height="26" FontSize="13"
+                            Content="&#xE8A7;" Click="Jump_Click"
+                            ToolTipService.ToolTip="{x:Bind local:Strings.JumpThere}"
+                            AutomationProperties.Name="{x:Bind local:Strings.JumpThere}"/>
+                    <Button Style="{StaticResource ChromeButton}" Width="30" Height="26" FontSize="10"
+                            Content="&#xE8BB;" Click="Close_Click"
+                            ToolTipService.ToolTip="{x:Bind local:Strings.Close}"
+                            AutomationProperties.Name="{x:Bind local:Strings.Close}"/>
+                </StackPanel>
+            </Grid>
+
+            <Border Grid.Row="1" x:Name="Body" CornerRadius="0,0,7,7"
+                    Background="{ThemeResource WorkspaceBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"/>
+
+            <controls:Sizer x:Name="Grip" Grid.Row="1" Width="16" Height="16"
+                            HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                            DragStarted="Grip_DragStarted" DragDelta="Grip_DragDelta"/>
+        </Grid>
+    </controls:Card>
+</UserControl>

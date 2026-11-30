@@ -1,0 +1,949 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
+using PdfX.Core;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace PdfX.Viewer;
+
+public sealed partial class PdfViewport
+{
+    // ───────────────────────────── per-page text / link cache ─────────────────────────────
+
+    private sealed class PageInfo
+    {
+        public PageText? Text;
+        public bool TextRequested;
+        public IReadOnlyList<PageLink>? Links;
+        public IReadOnlyList<ReferenceTarget>? Refs;
+        public bool LinksRequested;
+        public List<Action<PageText>>? TextWaiters;
+    }
+
+    private readonly Dictionary<int, PageInfo> _pages = [];
+    private readonly List<int> _trimScratch = [];
+
+    private PageInfo GetInfo(int page)
+    {
+        if (!_pages.TryGetValue(page, out var info)) _pages[page] = info = new PageInfo();
+        return info;
+    }
+
+    private void EnsurePageInfo(int page)
+    {
+        var info = GetInfo(page);
+        EnsureText(page, info);
+        if (!info.LinksRequested && _doc != null)
+        {
+            info.LinksRequested = true;
+            _ = LoadLinksAsync(_doc, page, info, _gen);
+        }
+    }
+
+    private void EnsureText(int page, PageInfo info)
+    {
+        if (info.TextRequested || _doc == null) return;
+        info.TextRequested = true;
+        _ = LoadTextAsync(_doc, page, info, _gen);
+    }
+
+    /// <summary>Runs <paramref name="then"/> on the UI thread once the page's text is available.</summary>
+    private void WithText(int page, Action<PageText> then)
+    {
+        if (_doc == null || page < 0 || page >= _layout.Count) return;
+        var info = GetInfo(page);
+        if (info.Text != null) { then(info.Text); return; }
+        (info.TextWaiters ??= []).Add(then);
+        EnsureText(page, info);
+    }
+
+    private async Task LoadTextAsync(PdfDocument doc, int page, PageInfo info, int gen)
+    {
+        PageText? text = null;
+        try { text = await doc.GetPageTextAsync(page).ConfigureAwait(false); }
+        catch { }
+        _dq.TryEnqueue(() =>
+        {
+            if (_closed || gen != _gen) return;
+            info.Text = text ?? new PageText(page, "", [], []);
+            if (IsPageInSelection(page)) { _selText[page] = info.Text.Text; _selRectCache.Remove(page); InvalidatePage(page); }
+            if (_rulerEnabled && _rulerPage == page && _rulerLine < 0 && _rulerWaitingText) ApplyRulerText(page, info.Text);
+            var waiters = info.TextWaiters;
+            info.TextWaiters = null;
+            if (waiters != null) foreach (var w in waiters) w(info.Text);
+        });
+    }
+
+    private async Task LoadLinksAsync(PdfDocument doc, int page, PageInfo info, int gen)
+    {
+        IReadOnlyList<PageLink> links = Array.Empty<PageLink>();
+        IReadOnlyList<ReferenceTarget> refs = Array.Empty<ReferenceTarget>();
+        try { links = await doc.GetLinksAsync(page).ConfigureAwait(false) ?? Array.Empty<PageLink>(); } catch { links = Array.Empty<PageLink>(); }
+        try { refs = await doc.FindReferencesAsync(page).ConfigureAwait(false) ?? Array.Empty<ReferenceTarget>(); } catch { refs = Array.Empty<ReferenceTarget>(); }
+        _dq.TryEnqueue(() =>
+        {
+            if (_closed || gen != _gen) return;
+            info.Links = links;
+            info.Refs = refs;
+        });
+    }
+
+    private void TrimPageInfos()
+    {
+        if (_pages.Count <= 96) return;
+        int center = CurrentPage;
+        _trimScratch.Clear();
+        foreach (var kv in _pages)
+            if (Math.Abs(kv.Key - center) > 40 && kv.Value.TextWaiters == null && (kv.Value.Text != null || !kv.Value.TextRequested))
+                _trimScratch.Add(kv.Key);
+        foreach (int k in _trimScratch) _pages.Remove(k);
+    }
+
+    // ───────────────────────────── input hookup ─────────────────────────────
+
+    private InputSystemCursor? _cursorArrow, _cursorIBeam, _cursorHand;
+    private InputSystemCursorShape _cursorShape = InputSystemCursorShape.Arrow;
+
+    private void HookInput()
+    {
+        _canvas.PointerPressed += OnCanvasPointerPressed;
+        _canvas.PointerMoved += OnCanvasPointerMoved;
+        _canvas.PointerReleased += OnCanvasPointerReleased;
+        _canvas.PointerCaptureLost += OnCanvasPointerCaptureLost;
+        _canvas.PointerExited += OnCanvasPointerExited;
+        _canvas.PointerWheelChanged += OnCanvasWheel;
+        _canvas.Tapped += OnCanvasTapped;
+    }
+
+    private void UnhookInput()
+    {
+        _canvas.PointerPressed -= OnCanvasPointerPressed;
+        _canvas.PointerMoved -= OnCanvasPointerMoved;
+        _canvas.PointerReleased -= OnCanvasPointerReleased;
+        _canvas.PointerCaptureLost -= OnCanvasPointerCaptureLost;
+        _canvas.PointerExited -= OnCanvasPointerExited;
+        _canvas.PointerWheelChanged -= OnCanvasWheel;
+        _canvas.Tapped -= OnCanvasTapped;
+    }
+
+    private void SetCursor(InputSystemCursorShape shape)
+    {
+        if (shape == _cursorShape && ProtectedCursor != null) return;
+        _cursorShape = shape;
+        ProtectedCursor = shape switch
+        {
+            InputSystemCursorShape.IBeam => _cursorIBeam ??= InputSystemCursor.Create(InputSystemCursorShape.IBeam),
+            InputSystemCursorShape.Hand => _cursorHand ??= InputSystemCursor.Create(InputSystemCursorShape.Hand),
+            _ => _cursorArrow ??= InputSystemCursor.Create(InputSystemCursorShape.Arrow),
+        };
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial uint GetDoubleClickTime();
+
+    private static readonly long DoubleClickTicks = (long)(Math.Clamp(SafeDoubleClickTime(), 200u, 900u) / 1000.0 * Stopwatch.Frequency);
+
+    private static uint SafeDoubleClickTime()
+    {
+        try { return GetDoubleClickTime(); } catch { return 500; }
+    }
+
+    // ───────────────────────────── selection state ─────────────────────────────
+
+    private readonly record struct TextPos(int Page, int Index) : IComparable<TextPos>
+    {
+        public int CompareTo(TextPos o) => Page != o.Page ? Page.CompareTo(o.Page) : Index.CompareTo(o.Index);
+    }
+
+    private TextPos _selAnchor, _selFocus;
+    private bool _hasSel;
+    private readonly Dictionary<int, string> _selText = [];
+    private readonly Dictionary<int, IReadOnlyList<PdfRect>> _selRectCache = [];
+    private bool _selDragging;
+    private bool _selGestureChanged;
+    private Point _lastDragViewportPoint;
+    private double _autoScrollVelocity;
+
+    // click / link press tracking
+    private long _lastClickTicks;
+    private Point _lastClickPoint;
+    private int _clickCount;
+    private LinkTarget? _pressLink;
+    private Point _pressContent;
+    private bool _pressPending;
+    private Pointer? _capturedPointer;
+
+    public bool HasSelection => _hasSel && _selAnchor != _selFocus;
+
+    /// <summary>Raised whenever the selection changes.</summary>
+    public event TypedEventHandler<PdfViewport, object?>? SelectionChanged;
+
+    /// <summary>Raised once when a selection gesture ends with a non-empty selection (drag release, double/triple-click, shift+click).</summary>
+    public event TypedEventHandler<PdfViewport, object?>? SelectionCompleted;
+
+    private (TextPos Start, TextPos End) OrderedSelection()
+        => _selAnchor.CompareTo(_selFocus) <= 0 ? (_selAnchor, _selFocus) : (_selFocus, _selAnchor);
+
+    private bool IsPageInSelection(int page)
+    {
+        if (!HasSelection) return false;
+        var (s, e) = OrderedSelection();
+        return page >= s.Page && page <= e.Page;
+    }
+
+    private int PageTextLength(int page)
+    {
+        if (_pages.TryGetValue(page, out var info) && info.Text != null) return info.Text.Text.Length;
+        if (_selText.TryGetValue(page, out var s)) return s.Length;
+        return -1;
+    }
+
+    /// <summary>Selected [start, start+len) on a page; false if the page is outside the selection.</summary>
+    private bool SelectionRangeOnPage(int page, int textLength, out int start, out int length)
+    {
+        start = length = 0;
+        if (!HasSelection) return false;
+        var (s, e) = OrderedSelection();
+        if (page < s.Page || page > e.Page) return false;
+        int a = page == s.Page ? Math.Clamp(s.Index, 0, textLength) : 0;
+        int b = page == e.Page ? Math.Clamp(e.Index, 0, textLength) : textLength;
+        start = a; length = Math.Max(0, b - a);
+        return length > 0;
+    }
+
+    private void SetSelection(TextPos anchor, TextPos focus, bool fromGesture)
+    {
+        var oldRange = HasSelection ? OrderedSelection() : default;
+        bool had = HasSelection;
+        _selAnchor = anchor; _selFocus = focus; _hasSel = true;
+        _selRectCache.Clear();
+        if (had) InvalidatePages(oldRange.Start.Page, oldRange.End.Page);
+        if (HasSelection)
+        {
+            var (s, e) = OrderedSelection();
+            InvalidatePages(s.Page, e.Page);
+            EnsureSelectionTexts();
+        }
+        if (fromGesture) _selGestureChanged = true;
+        SelectionChanged?.Invoke(this, null);
+    }
+
+    public IReadOnlyList<TextSelectionSpan> GetSelection()
+    {
+        var list = new List<TextSelectionSpan>();
+        if (!HasSelection) return list;
+        var (s, e) = OrderedSelection();
+        for (int p = s.Page; p <= e.Page; p++)
+        {
+            string? text = null;
+            PageText? pt = null;
+            if (_pages.TryGetValue(p, out var info) && info.Text != null) { pt = info.Text; text = pt.Text; }
+            else if (_selText.TryGetValue(p, out var st)) text = st;
+            if (text == null) continue;
+            if (!SelectionRangeOnPage(p, text.Length, out int start, out int len)) continue;
+            IReadOnlyList<PdfRect> rects = Array.Empty<PdfRect>();
+            if (pt != null) { try { rects = pt.GetRangeRects(start, len); } catch { rects = Array.Empty<PdfRect>(); } }
+            list.Add(new TextSelectionSpan(p, start, len, text.Substring(start, len), rects));
+        }
+        return list;
+    }
+
+    public string GetSelectedText()
+    {
+        var spans = GetSelection();
+        if (spans.Count == 0) return "";
+        var sb = new StringBuilder();
+        for (int i = 0; i < spans.Count; i++)
+        {
+            if (i > 0) sb.Append('\n');
+            sb.Append(spans[i].Text);
+        }
+        return sb.ToString();
+    }
+
+    public bool CopySelection()
+    {
+        if (!HasSelection) return false;
+        if (SelectionTextsComplete())
+        {
+            SetClipboard(GetSelectedText());
+            return true;
+        }
+        // Some pages' text is still loading (e.g. Select All on a long document): copy once it arrives.
+        _copyWhenComplete = true;
+        EnsureSelectionTexts();
+        return true;
+    }
+
+    private bool _copyWhenComplete;
+    private int _selTextLoads;
+
+    private static void SetClipboard(string text)
+    {
+        try
+        {
+            var dp = new DataPackage();
+            dp.SetText(text);
+            Clipboard.SetContent(dp);
+            Clipboard.Flush();
+        }
+        catch { }
+    }
+
+    private bool SelectionTextsComplete()
+    {
+        if (!HasSelection) return true;
+        var (s, e) = OrderedSelection();
+        for (int p = s.Page; p <= e.Page; p++)
+            if (PageTextLength(p) < 0) return false;
+        return true;
+    }
+
+    private void EnsureSelectionTexts()
+    {
+        if (_doc == null || !HasSelection || _selTextLoads > 0) return;
+        var (s, e) = OrderedSelection();
+        List<int>? missing = null;
+        for (int p = s.Page; p <= e.Page; p++)
+            if (PageTextLength(p) < 0) (missing ??= []).Add(p);
+        if (missing == null) { CompleteDeferredCopy(); return; }
+        _selTextLoads++;
+        _ = LoadSelectionTextsAsync(_doc, missing, _gen);
+    }
+
+    private async Task LoadSelectionTextsAsync(PdfDocument doc, List<int> pages, int gen)
+    {
+        var results = new List<(int Page, string Text)>(pages.Count);
+        foreach (int p in pages)
+        {
+            if (_closed || gen != _gen) break;
+            try
+            {
+                var t = await doc.GetPageTextAsync(p).ConfigureAwait(false);
+                results.Add((p, t?.Text ?? ""));
+            }
+            catch { results.Add((p, "")); }
+        }
+        _dq.TryEnqueue(() =>
+        {
+            _selTextLoads = Math.Max(0, _selTextLoads - 1);
+            if (_closed || gen != _gen) return;
+            foreach (var (p, t) in results) _selText[p] = t;
+            InvalidateVisibleSelection();
+            EnsureSelectionTexts();
+        });
+    }
+
+    private void CompleteDeferredCopy()
+    {
+        if (!_copyWhenComplete) return;
+        _copyWhenComplete = false;
+        if (HasSelection) SetClipboard(GetSelectedText());
+    }
+
+    private void InvalidateVisibleSelection()
+    {
+        if (!HasSelection || !IsReady) return;
+        var vis = VisibleContentRect();
+        int a = Math.Max(0, _layout.PageAt(vis.Y)), b = Math.Max(0, _layout.PageAt(vis.Bottom));
+        var (s, e) = OrderedSelection();
+        InvalidatePages(Math.Max(a, s.Page), Math.Min(b, e.Page));
+    }
+
+    public void SelectAll()
+    {
+        if (_layout.Count == 0) return;
+        int last = _layout.Count - 1;
+        SetSelection(new TextPos(0, 0), new TextPos(last, int.MaxValue / 2), fromGesture: false);
+        _canvas.Invalidate();
+    }
+
+    public void ClearSelection()
+    {
+        if (!_hasSel) return;
+        bool had = HasSelection;
+        var (s, e) = OrderedSelection();
+        _hasSel = false;
+        _copyWhenComplete = false;
+        _selRectCache.Clear();
+        _selText.Clear();
+        if (had)
+        {
+            InvalidatePages(s.Page, e.Page);
+            SelectionChanged?.Invoke(this, null);
+        }
+    }
+
+    // ───────────────────────────── links ─────────────────────────────
+
+    private sealed class LinkTarget
+    {
+        public int Page;
+        public PdfRect Bounds;
+        public PdfDestination? Destination;
+        public string? Uri;
+        public string? Label;
+        public PdfRect? Focus;
+        public bool Smart;
+        public bool SameAs(LinkTarget? o) => o != null && o.Page == Page && o.Bounds == Bounds;
+    }
+
+    private LinkTarget? HitLink(Point content)
+    {
+        if (_layout.Count == 0) return null;
+        int p = _layout.PageAt(content.Y);
+        if (p < 0 || content.Y > _layout.Bottom(p)) return null;
+        if (!_pages.TryGetValue(p, out var info)) return null;
+        var pt = _layout.ToPage(p, content);
+        if (info.Links != null)
+        {
+            foreach (var l in info.Links)
+            {
+                if (!Expand(l.Bounds, 1).Contains(pt)) continue;
+                if (l.Destination is null && string.IsNullOrEmpty(l.Uri)) continue;
+                return new LinkTarget { Page = p, Bounds = l.Bounds, Destination = l.Destination, Uri = l.Uri };
+            }
+        }
+        if (info.Refs != null)
+        {
+            foreach (var r in info.Refs)
+            {
+                if (!Expand(r.SourceBounds, 1).Contains(pt)) continue;
+                return new LinkTarget
+                {
+                    Page = p, Bounds = r.SourceBounds, Destination = r.Destination,
+                    Label = r.Label, Focus = r.FocusRect, Smart = true,
+                };
+            }
+        }
+        return null;
+    }
+
+    private static PdfRect Expand(PdfRect r, float d) => new(r.X - d, r.Y - d, r.Width + 2 * d, r.Height + 2 * d);
+
+    private LinkEventArgs MakeLinkArgs(LinkTarget t)
+    {
+        var src = ContentToViewport(_layout.ToContent(t.Page, t.Bounds));
+        return new LinkEventArgs(t.Destination ?? new PdfDestination(t.Page), src, t.Label, t.Focus, t.Smart);
+    }
+
+    private void ActivateLink(LinkTarget t)
+    {
+        if (t.Destination is { } dest)
+        {
+            Navigating?.Invoke(this, GetAnchor());
+            NavigateTo(dest.PageIndex, dest.X, dest.Y, true, t.Focus);
+            if (t.Focus is { } f) Flash(dest.PageIndex, f);
+            else if (dest.Y is { } y) Flash(dest.PageIndex, new PdfRect(0, Math.Max(0, y - 2), _layout.PageWidthPt(Math.Clamp(dest.PageIndex, 0, _layout.Count - 1)), 18));
+        }
+        else if (!string.IsNullOrEmpty(t.Uri) && Uri.TryCreate(t.Uri, UriKind.Absolute, out var uri))
+        {
+            ExternalLinkRequested?.Invoke(this, uri);
+        }
+    }
+
+    public event TypedEventHandler<PdfViewport, LinkEventArgs>? LinkHoverStarted;
+    public event TypedEventHandler<PdfViewport, object?>? LinkHoverEnded;
+    public event TypedEventHandler<PdfViewport, ViewAnchor>? Navigating;
+    public event TypedEventHandler<PdfViewport, Uri>? ExternalLinkRequested;
+    public event TypedEventHandler<PdfViewport, LinkEventArgs>? PreviewRequested;
+    public event TypedEventHandler<PdfViewport, (int PageIndex, PdfPoint Point)>? InverseSearchRequested;
+
+    private LinkTarget? _hoverLink;
+    private bool _hoverRaised;
+
+    private void UpdateHover(LinkTarget? link)
+    {
+        if (link != null && link.Destination == null) link = null; // only internal links / references
+        if (link != null && link.SameAs(_hoverLink)) return;
+        EndHover();
+        if (link == null) return;
+        _hoverLink = link;
+        _hoverTimer.Start();
+    }
+
+    private void EndHover()
+    {
+        _hoverTimer?.Stop();
+        bool raised = _hoverRaised;
+        _hoverLink = null;
+        _hoverRaised = false;
+        if (raised) LinkHoverEnded?.Invoke(this, null);
+    }
+
+    private void OnHoverTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (_closed || _hoverLink == null || _hoverRaised || _selDragging) return;
+        _hoverRaised = true;
+        LinkHoverStarted?.Invoke(this, MakeLinkArgs(_hoverLink));
+    }
+
+    // ───────────────────────────── pointer handlers ─────────────────────────────
+
+    private void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed) return;
+        Focus(FocusState.Pointer);
+        var pp = e.GetCurrentPoint(_canvas);
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return; // touch & pen pan/zoom
+        if (!pp.Properties.IsLeftButtonPressed) return;
+        if (IsShowingLinkHints) CancelLinkHints();
+
+        var content = pp.Position;
+        long now = Stopwatch.GetTimestamp();
+        var vpPoint = e.GetCurrentPoint(this).Position;
+        if (now - _lastClickTicks <= DoubleClickTicks && Math.Abs(vpPoint.X - _lastClickPoint.X) <= 4 && Math.Abs(vpPoint.Y - _lastClickPoint.Y) <= 4)
+            _clickCount = _clickCount >= 3 ? 1 : _clickCount + 1;
+        else _clickCount = 1;
+        _lastClickTicks = now;
+        _lastClickPoint = vpPoint;
+
+        var mods = e.KeyModifiers;
+        bool ctrl = (mods & VirtualKeyModifiers.Control) != 0, shift = (mods & VirtualKeyModifiers.Shift) != 0;
+
+        if (ctrl && _clickCount == 2)
+        {
+            if (HitPage(content, clampToPage: false) is { } hit)
+                InverseSearchRequested?.Invoke(this, (hit.Page, hit.Point));
+            e.Handled = true;
+            return;
+        }
+
+        if (!shift && _clickCount == 1 && HitLink(content) is { } link)
+        {
+            _pressLink = link;
+            _pressPending = true;
+            _pressContent = content;
+            Capture(e.Pointer);
+            e.Handled = true;
+            return;
+        }
+
+        e.Handled = true;
+        if (HitPage(content, clampToPage: true) is not { } h) { ClearSelection(); return; }
+        if (!_pages.TryGetValue(h.Page, out var info) || info.Text == null)
+        {
+            EnsurePageInfo(h.Page);
+            ClearSelection();
+            return;
+        }
+        var text = info.Text;
+        if (text.IsEmpty) { ClearSelection(); return; }
+        int idx = SafeNearest(text, h.Point);
+        _selGestureChanged = false;
+
+        if (shift && _hasSel)
+        {
+            SetSelection(_selAnchor, new TextPos(h.Page, idx), fromGesture: true);
+        }
+        else if (_clickCount == 2)
+        {
+            var (ws, wl) = SafeWord(text, idx, h.Point);
+            SetSelection(new TextPos(h.Page, ws), new TextPos(h.Page, ws + wl), fromGesture: true);
+        }
+        else if (_clickCount == 3)
+        {
+            int li = SafeLineIndex(text, h.Point.Y);
+            if (li >= 0)
+            {
+                var line = text.Lines[li];
+                SetSelection(new TextPos(h.Page, line.Start), new TextPos(h.Page, line.Start + line.Length), fromGesture: true);
+            }
+        }
+        else
+        {
+            if (HasSelection) ClearSelection();
+            _selAnchor = _selFocus = new TextPos(h.Page, idx);
+            _hasSel = true;
+        }
+        _selDragging = true;
+        _lastDragViewportPoint = vpPoint;
+        Capture(e.Pointer);
+    }
+
+    private void Capture(Pointer p)
+    {
+        if (_canvas.CapturePointer(p)) _capturedPointer = p;
+    }
+
+    private void ReleaseCapture()
+    {
+        if (_capturedPointer != null)
+        {
+            try { _canvas.ReleasePointerCapture(_capturedPointer); } catch { }
+            _capturedPointer = null;
+        }
+    }
+
+    private void OnCanvasPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed) return;
+        var content = e.GetCurrentPoint(_canvas).Position;
+        bool isMouse = e.Pointer.PointerDeviceType == PointerDeviceType.Mouse;
+
+        if (_pressPending)
+        {
+            double z = _sv.ZoomFactor;
+            if (Math.Abs(content.X - _pressContent.X) * z > 4 || Math.Abs(content.Y - _pressContent.Y) * z > 4)
+            {
+                // Drag started on a link: turn it into a text selection from the press point.
+                _pressPending = false;
+                _pressLink = null;
+                if (HitPage(_pressContent, true) is { } h && _pages.TryGetValue(h.Page, out var info) && info.Text is { IsEmpty: false } t)
+                {
+                    int idx = SafeNearest(t, h.Point);
+                    if (HasSelection) ClearSelection();
+                    _selAnchor = _selFocus = new TextPos(h.Page, idx);
+                    _hasSel = true;
+                    _selGestureChanged = false;
+                    _selDragging = true;
+                }
+            }
+            else return;
+        }
+
+        if (_selDragging)
+        {
+            _lastDragViewportPoint = e.GetCurrentPoint(this).Position;
+            UpdateDragFocus(content);
+            UpdateAutoScroll();
+            return;
+        }
+
+        if (!isMouse) return;
+        var link = HitLink(content);
+        UpdateHover(link);
+        if (link != null) SetCursor(InputSystemCursorShape.Hand);
+        else if (IsOverText(content)) SetCursor(InputSystemCursorShape.IBeam);
+        else SetCursor(InputSystemCursorShape.Arrow);
+    }
+
+    private void UpdateDragFromLastPointer()
+    {
+        if (!_selDragging) return;
+        UpdateDragFocus(ViewportToContent(_lastDragViewportPoint));
+    }
+
+    private void UpdateDragFocus(Point content)
+    {
+        if (HitPage(content, clampToPage: true) is not { } h) return;
+        if (!_pages.TryGetValue(h.Page, out var info) || info.Text == null) { EnsurePageInfo(h.Page); return; }
+        if (info.Text.IsEmpty) return;
+        int idx = SafeNearest(info.Text, h.Point);
+        var focus = new TextPos(h.Page, idx);
+        if (focus == _selFocus) return;
+        SetSelection(_selAnchor, focus, fromGesture: true);
+    }
+
+    private void UpdateAutoScroll()
+    {
+        double y = _lastDragViewportPoint.Y, h = ViewportHeight;
+        double v = 0;
+        if (y < 0) v = -(Math.Min(-y, 200) + 10) * 12;
+        else if (y > h) v = (Math.Min(y - h, 200) + 10) * 12;
+        _autoScrollVelocity = v;
+        if (v != 0) EnsureRendering();
+    }
+
+    private void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed) return;
+        if (_pressPending)
+        {
+            _pressPending = false;
+            var link = _pressLink;
+            _pressLink = null;
+            ReleaseCapture();
+            if (link != null)
+            {
+                EndHover();
+                ActivateLink(link);
+            }
+            e.Handled = true;
+            return;
+        }
+        if (_selDragging) FinishDrag();
+        ReleaseCapture();
+    }
+
+    private void FinishDrag()
+    {
+        _selDragging = false;
+        _autoScrollVelocity = 0;
+        if (!HasSelection) { _hasSel = false; }
+        if (_selGestureChanged && HasSelection) SelectionCompleted?.Invoke(this, null);
+        _selGestureChanged = false;
+    }
+
+    private void OnCanvasPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _capturedPointer = null;
+        _pressPending = false;
+        _pressLink = null;
+        if (_selDragging) FinishDrag();
+    }
+
+    private void OnCanvasPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_selDragging) EndHover();
+    }
+
+    private void OnCanvasWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed) return;
+        if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0) return;
+        var pp = e.GetCurrentPoint(this);
+        int delta = pp.Properties.MouseWheelDelta;
+        if (delta == 0) return;
+        e.Handled = true;
+        double baseZoom = _zoomAnim ? _targetZoom : Zoom;
+        double factor = Math.Pow(1.2, delta / 120.0);
+        _zoomMode = ZoomMode.Custom;
+        ZoomAround(baseZoom * factor, pp.Position, animate: true);
+        QueueViewChanged();
+    }
+
+    private void OnCanvasTapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (_closed || e.PointerDeviceType == PointerDeviceType.Mouse) return;
+        if (HitLink(e.GetPosition(_canvas)) is { } link)
+        {
+            e.Handled = true;
+            ActivateLink(link);
+        }
+    }
+
+    private (int Page, PdfPoint Point)? HitPage(Point content, bool clampToPage)
+    {
+        if (_layout.Count == 0) return null;
+        int p = clampToPage ? _layout.NearestPageAt(content.Y) : _layout.PageAt(content.Y);
+        if (p < 0) return null;
+        var r = _layout.PageRect(p);
+        if (!clampToPage && !(content.X >= r.X && content.X <= r.Right && content.Y >= r.Y && content.Y <= r.Bottom)) return null;
+        if (clampToPage)
+            content = new Point(Math.Clamp(content.X, r.X, r.Right), Math.Clamp(content.Y, r.Y, r.Bottom));
+        return (p, _layout.ToPage(p, content));
+    }
+
+    private bool IsOverText(Point content)
+    {
+        if (HitPage(content, false) is not { } h) return false;
+        if (!_pages.TryGetValue(h.Page, out var info) || info.Text == null || info.Text.IsEmpty) return false;
+        try
+        {
+            if (info.Text.HitTest(h.Point, 3f) >= 0) return true;
+            foreach (var l in info.Text.Lines)
+                if (l.Bounds.Contains(h.Point)) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private static int SafeNearest(PageText t, PdfPoint p)
+    {
+        try { return Math.Clamp(t.NearestIndex(p), 0, t.Text.Length); } catch { return 0; }
+    }
+
+    private static (int, int) SafeWord(PageText t, int idx, PdfPoint p)
+    {
+        try
+        {
+            int hit = t.HitTest(p, 3f);
+            var (s, l) = t.GetWordAt(hit >= 0 ? hit : Math.Min(idx, Math.Max(0, t.Text.Length - 1)));
+            s = Math.Clamp(s, 0, t.Text.Length);
+            return (s, Math.Clamp(l, 0, t.Text.Length - s));
+        }
+        catch { return (idx, 0); }
+    }
+
+    private static int SafeLineIndex(PageText t, float y)
+    {
+        try
+        {
+            int i = t.LineIndexAt(y);
+            return i >= 0 && i < t.Lines.Length ? i : -1;
+        }
+        catch { return -1; }
+    }
+
+    // ───────────────────────────── keyboard ─────────────────────────────
+
+    protected override void OnKeyDown(KeyRoutedEventArgs e)
+    {
+        if (_closed) { base.OnKeyDown(e); return; }
+        bool ctrl = IsDown(VirtualKey.Control), shift = IsDown(VirtualKey.Shift), alt = IsDown(VirtualKey.Menu);
+        bool handled = true;
+
+        if (IsShowingLinkHints)
+        {
+            if (e.Key == VirtualKey.Escape) { CancelLinkHints(); e.Handled = true; return; }
+            if (!ctrl && !alt && e.Key >= VirtualKey.A && e.Key <= VirtualKey.Z)
+            {
+                e.Handled = FeedLinkHintKey((char)('a' + (e.Key - VirtualKey.A)));
+                return;
+            }
+        }
+
+        if (ctrl && !alt)
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.A: SelectAll(); break;
+                case VirtualKey.C: handled = CopySelection(); break;
+                case VirtualKey.Home: ScrollToStart(); break;
+                case VirtualKey.End: ScrollToEnd(); break;
+                default: handled = false; break;
+            }
+        }
+        else if (!alt)
+        {
+            switch (e.Key)
+            {
+                case VirtualKey.Down: ScrollByLines(3); break;
+                case VirtualKey.Up: ScrollByLines(-3); break;
+                case VirtualKey.PageDown: ScrollByViewport(0.9); break;
+                case VirtualKey.PageUp: ScrollByViewport(-0.9); break;
+                case VirtualKey.Space: ScrollByViewport(shift ? -0.9 : 0.9); break;
+                case VirtualKey.Home: ScrollToStart(); break;
+                case VirtualKey.End: ScrollToEnd(); break;
+                case VirtualKey.Right: NextPage(); break;
+                case VirtualKey.Left: PreviousPage(); break;
+                case VirtualKey.Escape:
+                    if (HasSelection) ClearSelection(); else handled = false;
+                    break;
+                default: handled = false; break;
+            }
+        }
+        else handled = false;
+
+        if (handled) e.Handled = true;
+        else base.OnKeyDown(e);
+    }
+
+    private static bool IsDown(VirtualKey key)
+        => (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
+    // ───────────────────────────── link hints ─────────────────────────────
+
+    private readonly List<(LinkTarget Target, string Label)> _hints = [];
+    private string _hintTyped = "";
+    private LinkHintAction _hintAction;
+    private const string HintAlphabet = "asdfghjkl";
+
+    public bool IsShowingLinkHints => _hints.Count > 0;
+
+    public bool BeginLinkHints(LinkHintAction action)
+    {
+        CancelLinkHints();
+        if (!IsReady || _doc == null) return false;
+        var vis = VisibleContentRect();
+        var found = new List<LinkTarget>();
+        int first = Math.Max(0, _layout.PageAt(vis.Y));
+        for (int p = first; p < _layout.Count && _layout.Top(p) < vis.Bottom; p++)
+        {
+            if (!_pages.TryGetValue(p, out var info)) continue;
+            if (info.Links != null)
+                foreach (var l in info.Links)
+                {
+                    if (l.Destination == null && (action == LinkHintAction.Preview || string.IsNullOrEmpty(l.Uri))) continue;
+                    if (!Overlaps(vis, _layout.ToContent(p, l.Bounds))) continue;
+                    found.Add(new LinkTarget { Page = p, Bounds = l.Bounds, Destination = l.Destination, Uri = l.Uri });
+                }
+            if (info.Refs != null)
+                foreach (var r in info.Refs)
+                {
+                    if (!Overlaps(vis, _layout.ToContent(p, r.SourceBounds))) continue;
+                    found.Add(new LinkTarget { Page = p, Bounds = r.SourceBounds, Destination = r.Destination, Label = r.Label, Focus = r.FocusRect, Smart = true });
+                }
+        }
+        if (found.Count == 0) return false;
+        found.Sort(static (a, b) =>
+        {
+            int c = a.Page.CompareTo(b.Page);
+            if (c != 0) return c;
+            c = a.Bounds.Y.CompareTo(b.Bounds.Y);
+            return c != 0 ? c : a.Bounds.X.CompareTo(b.Bounds.X);
+        });
+        int n = HintAlphabet.Length;
+        bool twoLetters = found.Count > n;
+        int max = twoLetters ? n * n : n;
+        for (int i = 0; i < found.Count && i < max; i++)
+        {
+            string label = twoLetters ? new string([HintAlphabet[i / n], HintAlphabet[i % n]]) : HintAlphabet[i].ToString();
+            _hints.Add((found[i], label));
+        }
+        _hintAction = action;
+        _hintTyped = "";
+        InvalidateHints();
+        return true;
+    }
+
+    public bool FeedLinkHintKey(char key)
+    {
+        if (!IsShowingLinkHints) return false;
+        key = char.ToLowerInvariant(key);
+        string typed = _hintTyped + key;
+        LinkTarget? exact = null;
+        int matches = 0;
+        foreach (var (t, label) in _hints)
+        {
+            if (!label.StartsWith(typed, StringComparison.Ordinal)) continue;
+            matches++;
+            if (label.Length == typed.Length) exact = t;
+        }
+        if (matches == 0) { CancelLinkHints(); return true; }
+        if (exact != null && matches == 1)
+        {
+            var action = _hintAction;
+            CancelLinkHints();
+            if (action == LinkHintAction.Preview && exact.Destination != null)
+                PreviewRequested?.Invoke(this, MakeLinkArgs(exact));
+            else ActivateLink(exact);
+            return true;
+        }
+        _hintTyped = typed;
+        InvalidateHints();
+        return true;
+    }
+
+    public void CancelLinkHints()
+    {
+        if (_hints.Count == 0) return;
+        InvalidateHints();
+        _hints.Clear();
+        _hintTyped = "";
+    }
+
+    private void InvalidateHints()
+    {
+        foreach (var (t, _) in _hints)
+        {
+            var r = _layout.ToContent(t.Page, t.Bounds);
+            double z = Math.Max(0.05, _sv.ZoomFactor);
+            _canvas.Invalidate(new Rect(r.X - 40 / z, r.Y - 30 / z, 90 / z, 50 / z));
+        }
+    }
+
+    private static bool Overlaps(Rect a, Rect b) => a.X < b.Right && b.X < a.Right && a.Y < b.Bottom && b.Y < a.Bottom;
+
+    // ───────────────────────────── coordinate API ─────────────────────────────
+
+    public (int PageIndex, PdfPoint Point)? PointToPage(Point viewportPoint)
+    {
+        if (!IsReady) return null;
+        return HitPage(ViewportToContent(viewportPoint), clampToPage: false);
+    }
+
+    /// <summary>Maps a page-space rect to DIPs relative to this control at the current scroll/zoom; null when not laid out.</summary>
+    public Rect? PageToViewport(int pageIndex, PdfRect rect)
+    {
+        if (!IsReady || pageIndex < 0 || pageIndex >= _layout.Count) return null;
+        return ContentToViewport(_layout.ToContent(pageIndex, rect));
+    }
+}

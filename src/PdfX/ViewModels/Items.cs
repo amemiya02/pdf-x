@@ -1,0 +1,231 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Xaml.Media;
+using PdfX.Core;
+using PdfX.Viewer;
+
+namespace PdfX.ViewModels;
+
+/// <summary>A table-of-contents entry.</summary>
+public sealed partial class OutlineItem(OutlineNode node, int depth) : ObservableObject
+{
+    public string Title { get; } = string.IsNullOrWhiteSpace(node.Title) ? "—" : node.Title.Trim();
+    public PdfDestination? Destination { get; } = node.Destination;
+    public int PageIndex { get; } = node.Destination?.PageIndex ?? -1;
+    public string PageText { get; } = node.Destination is { } d ? (d.PageIndex + 1).ToString() : "";
+    public int Depth { get; } = depth;
+    public IReadOnlyList<OutlineItem> Children { get; } = Build(node.Children, depth + 1);
+
+    [ObservableProperty]
+    public partial bool IsExpanded { get; set; } = depth == 0 && node.Children.Count is > 0 and <= 12;
+
+    public static IReadOnlyList<OutlineItem> Build(IReadOnlyList<OutlineNode> nodes, int depth = 0)
+    {
+        if (nodes.Count == 0) return [];
+        var items = new OutlineItem[nodes.Count];
+        for (int i = 0; i < items.Length; i++) items[i] = new OutlineItem(nodes[i], depth);
+        return items;
+    }
+}
+
+/// <summary>One page in the thumbnail grid. The bitmap is rendered only while the cell is realized.</summary>
+public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSize size) : ObservableObject
+{
+    public double CellWidth => 104;
+    private const double MaxPageWidth = 88;
+    private const double MaxPageHeight = 124;
+
+    private CancellationTokenSource? _cts;
+    private bool _requested;
+
+    public int PageIndex { get; } = pageIndex;
+    public string Label { get; } = (pageIndex + 1).ToString();
+    public double CellHeight => MaxPageHeight + 24 + 10;
+    public double PageWidth { get; } = Fit(size).Width;
+    public double PageHeight { get; } = Fit(size).Height;
+
+    [ObservableProperty]
+    public partial ImageSource? Image { get; set; }
+
+    /// <summary>The page being read: drawn with an accent ring and an accent page number.</summary>
+    [ObservableProperty]
+    public partial bool IsCurrent { get; set; }
+
+    private static (double Width, double Height) Fit(PdfSize s)
+    {
+        if (s.Width <= 0 || s.Height <= 0) return (MaxPageWidth, MaxPageHeight);
+        var k = Math.Min(MaxPageWidth / s.Width, MaxPageHeight / s.Height);
+        return (Math.Round(s.Width * k), Math.Round(s.Height * k));
+    }
+
+    public async void Realize(double rasterScale)
+    {
+        if (_requested) return;
+        _requested = true;
+        var cts = _cts = new CancellationTokenSource();
+        try
+        {
+            var px = Math.Max(48, (int)Math.Ceiling(PageWidth * rasterScale));
+            var image = await PageThumbnails.RenderAsync(tab.Document, PageIndex, px, cts.Token);
+            // A recycled-then-realized cell has a newer request in flight; this one is stale.
+            if (image is not null && ReferenceEquals(_cts, cts)) Image = image;
+        }
+        catch (Exception)
+        {
+            if (ReferenceEquals(_cts, cts)) _requested = false; // stays blank, may retry when re-realized
+        }
+    }
+
+    public void Recycle()
+    {
+        _cts?.Cancel();
+        _cts = null;
+        _requested = false;
+        Image = null;
+    }
+}
+
+public sealed partial class HighlightItem : ObservableObject
+{
+    public HighlightItem(Highlight model) => Apply(model);
+
+    public Highlight Model { get; private set; } = null!;
+    public string Id => Model.Id;
+    public int PageIndex => Model.PageIndex;
+    public string Quote { get; private set; } = "";
+    public string PageText => Strings.PageNumber(Model.PageIndex + 1);
+
+    [ObservableProperty] public partial Brush? Swatch { get; set; }
+    [ObservableProperty] public partial string Note { get; set; } = "";
+    [ObservableProperty] public partial bool HasNote { get; set; }
+
+    public void Apply(Highlight model)
+    {
+        Model = model;
+        Quote = MarkdownExporter.CollapseText(model.Text);
+        Swatch = new SolidColorBrush(Inks.Swatch(model.Color));
+        Note = model.Note ?? "";
+        HasNote = !string.IsNullOrWhiteSpace(model.Note);
+    }
+}
+
+public sealed class SearchHitItem(SearchHit hit)
+{
+    public SearchHit Hit { get; } = hit;
+    public string Before { get; } = hit.Snippet[..Math.Clamp(hit.SnippetMatchStart, 0, hit.Snippet.Length)];
+    public string Match { get; } = Slice(hit.Snippet, hit.SnippetMatchStart, hit.SnippetMatchLength);
+    public string After { get; } = Slice(hit.Snippet, hit.SnippetMatchStart + hit.SnippetMatchLength, int.MaxValue);
+    public string PageText { get; } = (hit.PageIndex + 1).ToString();
+
+    private static string Slice(string s, int start, int length)
+    {
+        start = Math.Clamp(start, 0, s.Length);
+        return s.Substring(start, Math.Clamp(length, 0, s.Length - start));
+    }
+}
+
+/// <summary>A recently read document on the start page, shown as its first page.</summary>
+public sealed partial class RecentItem : ObservableObject
+{
+    private const double MaxCoverWidth = 136;
+    private const double MaxCoverHeight = 176;
+    private bool _requested;
+
+    public RecentItem(RecentFile file, int pageIndex)
+    {
+        File = file;
+        PageIndex = pageIndex;
+        FilePath = file.FilePath;
+        Name = Path.GetFileNameWithoutExtension(file.FilePath);
+        string when = Describe(file.LastOpenedUtc);
+        Detail = file.PageCount > 0 ? $"{Math.Min(pageIndex + 1, file.PageCount)} / {file.PageCount}  ·  {when}" : when;
+    }
+
+    /// <summary>The record this row was built from; an unchanged record keeps its row (and its cover).</summary>
+    public RecentFile File { get; }
+    public int PageIndex { get; }
+    public string FilePath { get; }
+    public string Name { get; }
+    public string Detail { get; }
+
+    // Until the cover arrives the tile holds an A4-shaped blank, so the shelf does not jump.
+    [ObservableProperty] public partial double CoverWidth { get; set; } = Math.Round(MaxCoverHeight / 1.4142);
+    [ObservableProperty] public partial double CoverHeight { get; set; } = MaxCoverHeight;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ShowPlaceholder))] public partial ImageSource? Cover { get; set; }
+    public bool ShowPlaceholder => Cover is null;
+
+    public async void LoadCover(double rasterScale)
+    {
+        if (_requested) return;
+        _requested = true;
+        try
+        {
+            int pixels = (int)Math.Ceiling(MaxCoverWidth * Math.Clamp(rasterScale, 1, 3));
+            if (await CoverCache.GetAsync(FilePath, pixels) is not { } cover)
+            {
+                _requested = false; // try again the next time the tile is shown
+                return;
+            }
+
+            double k = Math.Min(MaxCoverWidth / cover.Width, MaxCoverHeight / cover.Height);
+            CoverWidth = Math.Round(cover.Width * k);
+            CoverHeight = Math.Round(cover.Height * k);
+            Cover = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(cover.Path));
+        }
+        catch (Exception)
+        {
+            _requested = false; // the placeholder stays; a later showing may succeed
+        }
+    }
+
+    private static string Describe(DateTime utc)
+    {
+        var local = utc.ToLocalTime();
+        var today = DateTime.Now.Date;
+        var culture = Strings.Culture;
+        if (local.Date == today) return local.ToString("t", culture);
+        if (local.Date == today.AddDays(-1)) return Strings.Yesterday;
+        if (local.Date > today.AddDays(-7)) return local.ToString("dddd", culture);
+        return local.Year == today.Year ? local.ToString("M", culture) : local.ToString("d", culture);
+    }
+}
+
+/// <summary>A row in the command palette: either a runnable entry or a section header.</summary>
+public sealed class PaletteItem
+{
+    public string Glyph { get; init; } = "";
+    public required string Title { get; init; }
+    public string Detail { get; init; } = "";
+    public string Shortcut { get; init; } = "";
+    public Action? Invoke { get; init; }
+
+    public bool IsHeader => Invoke is null;
+    public bool IsCommand => Invoke is not null;
+    public bool HasShortcut => Shortcut.Length > 0;
+
+    public static PaletteItem Section(string title) => new() { Title = title };
+}
+
+/// <summary>The five highlighter inks, as drawn over the page and as shown in swatches.</summary>
+public static class Inks
+{
+    public static readonly HighlightColor[] All =
+        [HighlightColor.Yellow, HighlightColor.Green, HighlightColor.Blue, HighlightColor.Pink, HighlightColor.Purple];
+
+    public static Windows.UI.Color Swatch(HighlightColor color) => color switch
+    {
+        HighlightColor.Green => Windows.UI.Color.FromArgb(255, 0x5F, 0xD0, 0x6B),
+        HighlightColor.Blue => Windows.UI.Color.FromArgb(255, 0x5A, 0xB0, 0xFF),
+        HighlightColor.Pink => Windows.UI.Color.FromArgb(255, 0xFF, 0x7A, 0xA8),
+        HighlightColor.Purple => Windows.UI.Color.FromArgb(255, 0xB5, 0x8C, 0xF5),
+        _ => Windows.UI.Color.FromArgb(255, 0xFF, 0xCF, 0x33),
+    };
+
+    public static string Name(HighlightColor color) => color switch
+    {
+        HighlightColor.Green => Strings.InkGreen,
+        HighlightColor.Blue => Strings.InkBlue,
+        HighlightColor.Pink => Strings.InkPink,
+        HighlightColor.Purple => Strings.InkPurple,
+        _ => Strings.InkYellow,
+    };
+}

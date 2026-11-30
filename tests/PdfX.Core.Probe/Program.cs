@@ -1,0 +1,67 @@
+using System.Diagnostics;
+using PdfX.Core;
+using PdfX.Core.Probe;
+
+// End-to-end probe of PdfX.Core: generates fixture PDFs, exercises every public member, prints
+// PASS/FAIL per check and exits non-zero when anything fails.
+var probe = new Checks();
+string workDir = Path.Combine(AppContext.BaseDirectory, "probe-out");
+Directory.CreateDirectory(workDir);
+string mainPdf = Path.Combine(workDir, "fixture.pdf");
+string lockedPdf = Path.Combine(workDir, "locked.pdf");
+Fixtures.WriteMain(mainPdf);
+Fixtures.WriteEncrypted(lockedPdf);
+
+await probe.Run("open/basics", () => Tests.OpenAndShare(probe, mainPdf));
+await probe.Run("outline", () => Tests.Outline(probe, mainPdf));
+await probe.Run("text", () => Tests.TextLayer(probe, mainPdf));
+await probe.Run("links", () => Tests.Links(probe, mainPdf));
+await probe.Run("render", () => Tests.Render(probe, mainPdf, workDir));
+await probe.Run("search", () => Tests.Search(probe, mainPdf));
+await probe.Run("smart jump", () => Tests.SmartJump(probe, mainPdf));
+await probe.Run("stress", () => Tests.Stress(probe, mainPdf));
+await probe.Run("password", () => Tests.Password(probe, lockedPdf));
+string releasePdf = Path.Combine(workDir, "release.pdf");
+File.Copy(mainPdf, releasePdf, overwrite: true);
+await probe.Run("release", () => Tests.ReleaseClosesFile(probe, releasePdf));
+
+// Optional: pass any PDF as the first argument to run the whole pipeline over a real document.
+if (args.Length > 0 && File.Exists(args[0]))
+    await probe.Run("real-world", () => Tests.RealWorld(probe, args[0], workDir));
+else
+    Console.WriteLine("SKIP real-world: pass a PDF path as the first argument to include it");
+
+Console.WriteLine();
+Console.WriteLine($"{probe.Passed} passed, {probe.Failed} failed");
+foreach (var failure in probe.Failures)
+    Console.WriteLine("  FAIL " + failure);
+return probe.Failed == 0 ? 0 : 1;
+
+internal sealed class Checks
+{
+    public int Passed { get; private set; }
+    public int Failed => Failures.Count;
+    public List<string> Failures { get; } = [];
+
+    public void Check(string name, bool ok, string? detail = null)
+    {
+        if (ok) Passed++;
+        else Failures.Add(detail is null ? name : $"{name}: {detail}");
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {name}{(ok || detail is null ? "" : "  -- " + detail)}");
+    }
+
+    public async Task Run(string group, Func<Task> body)
+    {
+        Console.WriteLine($"--- {group}");
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await body();
+        }
+        catch (Exception ex)
+        {
+            Check($"{group} (unexpected exception)", false, ex.ToString());
+        }
+        Console.WriteLine($"    ({sw.ElapsedMilliseconds} ms)");
+    }
+}

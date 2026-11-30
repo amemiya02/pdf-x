@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+artifacts/
+publish/
+*.zip
+.omc/
+.claude/
+tests/PdfX.Viewer.Host/out*/

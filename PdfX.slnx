@@ -1,0 +1,11 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="ARM64" />
+  </Configurations>
+  <Project Path="src/PdfX.Core/PdfX.Core.csproj" />
+  <Project Path="src/PdfX.Workspace/PdfX.Workspace.csproj" />
+  <Project Path="src/PdfX.Viewer/PdfX.Viewer.csproj" />
+  <Project Path="src/PdfX/PdfX.csproj" />
+  <Project Path="tests/PdfX.Core.Probe/PdfX.Core.Probe.csproj" />
+</Solution>
