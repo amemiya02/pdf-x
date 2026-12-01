@@ -4,6 +4,18 @@ All notable changes to pdf-x are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Two-page layout: facing pages side by side, or with the first page alone as in a printed
+  book. Choose it under **⋯ → Page layout** or from the command palette.
+
+### Fixed
+
+- With the sidebar closed, the first tab no longer slides under the sidebar button.
+- In fit-page view, reopening a document no longer lands one page (or spread) early.
+
 ## [0.1.1] - 2026-11-30
 
 ### Added

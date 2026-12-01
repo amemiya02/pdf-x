@@ -35,6 +35,9 @@ public sealed partial class MainWindow
         new("zoom.actual", Strings.ActualSize, "", "Ctrl+1", ["actual", "100", "实际", "原始"], () => Viewport?.ActualSize()),
         new("split.columns", Strings.SplitRight, "", "Ctrl+\\", ["split", "side", "compare", "分屏", "左右"], () => ToggleSplit(SplitMode.Columns)),
         new("split.rows", Strings.SplitDown, "", "", ["split", "stack", "分屏", "上下"], () => ToggleSplit(SplitMode.Rows)),
+        new("layout.single", $"{Strings.PageLayout}: {Strings.LayoutSingle}", "\uE7C3", "", ["layout", "single", "page", "one", "布局", "单页"], () => SetSpread(PageSpreadMode.Single), NeedsDocument: false),
+        new("layout.two", $"{Strings.PageLayout}: {Strings.LayoutTwoPage}", "\uE89A", "", ["layout", "two", "pages", "facing", "spread", "double", "dual", "布局", "双页", "双栏", "对开"], () => SetSpread(PageSpreadMode.TwoPage), NeedsDocument: false),
+        new("layout.book", $"{Strings.PageLayout}: {Strings.LayoutBook}", "\uE736", "", ["layout", "book", "cover", "facing", "spread", "布局", "双页", "书", "封面"], () => SetSpread(PageSpreadMode.Book), NeedsDocument: false),
         new("ruler", Strings.ReadingRuler, "", "R", ["ruler", "line", "focus", "标尺"], ToggleRuler),
         new("highlight", Strings.Highlight, "", "Ctrl+H", ["highlight", "mark", "高亮"], () => HighlightSelection()),
         new("notes.export", Strings.ExportNotes, "", "", ["export", "markdown", "notes", "导出"], () => _ = ExportNotesAsync()),
@@ -66,6 +69,7 @@ public sealed partial class MainWindow
     }
 
     private void ToggleRuler() => Services.Settings.Update(s => s.RulerEnabled = !s.RulerEnabled);
+    private static void SetSpread(PageSpreadMode mode) => Services.Settings.Update(s => s.PageSpread = mode);
     private static void SetPaper(PaperTone tone) => Services.Settings.Update(s => s.PageAppearance = tone);
     private static void SetTheme(AppTheme theme) => Services.Settings.Update(s => s.Theme = theme);
 
@@ -344,6 +348,12 @@ public sealed partial class MainWindow
             AddRadio(split.Items, "split", Strings.SplitRight, tab.Split == SplitMode.Columns, () => tab.SetSplit(SplitMode.Columns));
             AddRadio(split.Items, "split", Strings.SplitDown, tab.Split == SplitMode.Rows, () => tab.SetSplit(SplitMode.Rows));
             items.Add(split);
+
+            var layout = new MenuFlyoutSubItem { Text = Strings.PageLayout };
+            AddRadio(layout.Items, "layout", Strings.LayoutSingle, settings.PageSpread == PageSpreadMode.Single, () => SetSpread(PageSpreadMode.Single));
+            AddRadio(layout.Items, "layout", Strings.LayoutTwoPage, settings.PageSpread == PageSpreadMode.TwoPage, () => SetSpread(PageSpreadMode.TwoPage));
+            AddRadio(layout.Items, "layout", Strings.LayoutBook, settings.PageSpread == PageSpreadMode.Book, () => SetSpread(PageSpreadMode.Book));
+            items.Add(layout);
             AddToggle(items, Strings.ReadingRuler, settings.RulerEnabled, ToggleRuler);
         }
 

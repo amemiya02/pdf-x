@@ -158,7 +158,7 @@ public sealed partial class PdfViewport : UserControl
             {
                 try { sizes = _doc.PageSizes; } catch { sizes = Array.Empty<PdfSize>(); }
             }
-            _layout = new PageLayout(sizes, OuterPadding, Gap);
+            _layout = new PageLayout(sizes, OuterPadding, Gap, _spread);
             ApplyCanvasSize();
             _needsInitialView = _doc != null;
             TryApplyInitialView();
@@ -178,6 +178,17 @@ public sealed partial class PdfViewport : UserControl
             double z = _sv.ZoomFactor;
             double y = (_sv.VerticalOffset + ViewportHeight * 0.5) / z;
             return Math.Clamp(_layout.NearestPageAt(y), 0, _layout.Count - 1);
+        }
+    }
+
+    /// <summary>Last page of the row holding <see cref="CurrentPage"/>: the right-hand page of a spread, otherwise CurrentPage.</summary>
+    public int CurrentRowLastPage
+    {
+        get
+        {
+            if (_layout.Count == 0) return 0;
+            int page = CurrentPage;
+            return IsReady ? _layout.RowLast(page) : page;
         }
     }
 
@@ -221,18 +232,51 @@ public sealed partial class PdfViewport : UserControl
         set
         {
             if (_isCompact == value) return;
-            var anchor = IsReady ? GetAnchor() : (ViewAnchor?)null;
-            _isCompact = value;
-            if (_doc != null)
-            {
-                IReadOnlyList<PdfSize> sizes;
-                try { sizes = _doc.PageSizes; } catch { sizes = Array.Empty<PdfSize>(); }
-                _layout = new PageLayout(sizes, OuterPadding, Gap);
-                ApplyCanvasSize();
-                if (anchor is { } a) RestoreAnchor(a);
-            }
-            _canvas.Invalidate();
+            RebuildLayout(() => _isCompact = value);
         }
+    }
+
+    private PageSpread _spread;
+
+    /// <summary>One page per row, or facing pages. Changing it keeps the page being read in view.</summary>
+    public PageSpread Spread
+    {
+        get => _spread;
+        set
+        {
+            if (_spread == value) return;
+            RebuildLayout(() => _spread = value);
+        }
+    }
+
+    private void RebuildLayout(Action change)
+    {
+        // Keep the reader's place: a spread holds two pages, so the anchor is taken by page,
+        // and a zoom that was fitted is fitted again to the new arrangement.
+        // While the first view is still settling, the offset on screen is not the reader's place.
+        bool wasSettling = _settling is not null;
+        ViewAnchor? anchor = _settling ?? (IsReady ? GetAnchor() : _pendingAnchor);
+        change();
+        if (_doc != null)
+        {
+            // Floating things positioned in viewport coordinates belong to the old arrangement.
+            EndHover();
+            CancelLinkHints();
+
+            IReadOnlyList<PdfSize> sizes;
+            try { sizes = _doc.PageSizes; } catch { sizes = Array.Empty<PdfSize>(); }
+            _layout = new PageLayout(sizes, OuterPadding, Gap, _spread);
+            ApplyCanvasSize();
+            if (anchor is { } a)
+            {
+                RestoreAnchor(a);
+                if (wasSettling && IsReady) BeginSettling(a);
+            }
+            if (_rulerEnabled) SnapRulerDisplay(); // its band is cached in content coordinates
+        }
+        _reportedPage = -1; // the page range shown ("4–5") can change while the first page does not
+        _canvas.Invalidate();
+        QueueViewChanged();
     }
 
     public ViewAnchor GetAnchor()
@@ -240,10 +284,22 @@ public sealed partial class PdfViewport : UserControl
         if (_layout.Count == 0) return new ViewAnchor(0, 0, 0, Zoom, _zoomMode);
         if (!IsReady) return _pendingAnchor ?? new ViewAnchor(0, 0, 0, 1.0, _zoomMode);
         double z = _sv.ZoomFactor;
+        // A fitted page is centred with slack above it, so the top-left corner usually lies on
+        // the page before. What is being read is the page in the middle of the view.
+        if (_zoomMode == ZoomMode.FitPage) return new ViewAnchor(CurrentPage, 0, 0, z, _zoomMode);
         var tl = ViewportToContent(new Point(0, 0));
-        int page = Math.Clamp(_layout.PageAt(tl.Y), 0, _layout.Count - 1);
-        if (page < _layout.Count - 1 && tl.Y > _layout.Bottom(page)) page++; // in the gap: anchor to the next page
+        int page = Math.Clamp(_layout.PageAt(tl), 0, _layout.Count - 1);
+        if (tl.Y > _layout.RowBottom(page)) // in the gap: anchor to the next row
+        {
+            int next = _layout.NextRowFirst(page);
+            if (next != _layout.RowFirst(page)) page = _layout.PageAt(new Point(tl.X, _layout.Top(next)));
+        }
+        // Below the shorter page of a spread: anchor to the row's tallest page, which is still there.
+        if (tl.Y > _layout.Bottom(page))
+            for (int i = _layout.RowFirst(page); i <= _layout.RowLast(page); i++)
+                if (_layout.Bottom(i) > _layout.Bottom(page)) page = i;
         var pt = _layout.ToPage(page, tl);
+        pt = new PdfPoint(pt.X, Math.Clamp(pt.Y, 0, _layout.PageHeightPt(page)));
         return new ViewAnchor(page, pt.X, pt.Y, z, _zoomMode);
     }
 
@@ -278,7 +334,7 @@ public sealed partial class PdfViewport : UserControl
     {
         if (!IsReady || _layout.Count == 0) return;
         int top = TopPage(out double intoPage);
-        int target = Math.Min(top + 1, _layout.Count - 1);
+        int target = _layout.NextRowFirst(top);
         if (target == top && intoPage <= 1) return;
         NavigateTo(target, null, null, true, null);
     }
@@ -287,7 +343,7 @@ public sealed partial class PdfViewport : UserControl
     {
         if (!IsReady || _layout.Count == 0) return;
         int top = TopPage(out double intoPage);
-        int target = intoPage > 4 / _sv.ZoomFactor + _layout.Gap ? top : Math.Max(0, top - 1);
+        int target = intoPage > 4 / _sv.ZoomFactor + _layout.Gap ? top : _layout.PreviousRowFirst(top);
         NavigateTo(target, null, null, true, null);
     }
 
@@ -466,7 +522,9 @@ public sealed partial class PdfViewport : UserControl
     {
         if (_layout.Count == 0) return 1;
         page = Math.Clamp(page, 0, _layout.Count - 1);
-        double w = _layout.PageWidth(page) + 2 * OuterPadding, h = _layout.PageHeight(page) + 2 * OuterPadding;
+        // A spread is fitted as a whole, at the same zoom on every row (the cover row of a book included).
+        double content = _layout.Spread == PageSpread.Single ? _layout.PageWidth(page) : _layout.Width - 2 * _layout.Padding;
+        double w = content + 2 * OuterPadding, h = _layout.RowHeight(page) + 2 * OuterPadding;
         return Math.Clamp(Math.Min(ViewportWidth / w, ViewportHeight / h), _minZoom, _maxZoom);
     }
 
@@ -552,7 +610,7 @@ public sealed partial class PdfViewport : UserControl
         {
             // Centre the whole page vertically.
             double vh = ViewportHeight / z;
-            double top = _layout.Top(page) - Math.Max(0, (vh - _layout.PageHeight(page)) * 0.5);
+            double top = _layout.Top(page) - Math.Max(0, (vh - _layout.RowHeight(page)) * 0.5);
             SetViewImmediate(z, 0, top);
         }
         else
@@ -744,11 +802,20 @@ public sealed partial class PdfViewport : UserControl
         else contentY = _layout.Top(page) - Math.Min(_layout.Gap, OuterPadding) * 0.5;
 
         double targetX = _sv.HorizontalOffset;
-        if (x is { } xx && _layout.Width * z > ViewportWidth)
+        if (_layout.Width * z > ViewportWidth)
         {
-            double cx = _layout.Left(page) + xx * PageLayout.DipPerPt;
-            double vx = cx * z;
-            if (vx < _sv.HorizontalOffset || vx > _sv.HorizontalOffset + ViewportWidth * 0.8) targetX = vx - 16;
+            if (x is { } xx)
+            {
+                double cx = _layout.Left(page) + xx * PageLayout.DipPerPt;
+                double vx = cx * z;
+                if (vx < _sv.HorizontalOffset || vx > _sv.HorizontalOffset + ViewportWidth * 0.8) targetX = vx - 16;
+            }
+            else
+            {
+                // Zoomed into a spread: bring the target page into view when it is off to one side.
+                double left = _layout.Left(page) * z, right = left + _layout.PageWidth(page) * z;
+                if (right < _sv.HorizontalOffset + 16 || left > _sv.HorizontalOffset + ViewportWidth - 16) targetX = left - 16;
+            }
         }
         double targetY = Math.Clamp(contentY * z, 0, Math.Max(0, _sv.ScrollableHeight));
         targetX = Math.Clamp(targetX, 0, Math.Max(0, _sv.ScrollableWidth));

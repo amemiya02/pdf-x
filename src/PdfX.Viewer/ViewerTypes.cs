@@ -6,6 +6,17 @@ public enum ZoomMode { Custom, FitWidth, FitPage }
 
 public enum PageAppearance { Original, Sepia, Night }
 
+/// <summary>How pages are arranged: one per row, or two facing pages per row.</summary>
+public enum PageSpread
+{
+    /// <summary>One page per row.</summary>
+    Single,
+    /// <summary>Two pages per row: 1–2, 3–4, …</summary>
+    TwoPage,
+    /// <summary>Two pages per row with the first page on its own, as in a printed book: 1, 2–3, 4–5, …</summary>
+    Book,
+}
+
 public enum LinkHintAction { Navigate, Preview }
 
 /// <summary>X/Y = page point shown at the viewport's top-left corner.</summary>

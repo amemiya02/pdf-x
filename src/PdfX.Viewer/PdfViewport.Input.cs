@@ -351,7 +351,7 @@ public sealed partial class PdfViewport
     {
         if (!HasSelection || !IsReady) return;
         var vis = VisibleContentRect();
-        int a = Math.Max(0, _layout.PageAt(vis.Y)), b = Math.Max(0, _layout.PageAt(vis.Bottom));
+        int a = Math.Max(0, _layout.PageAt(vis.Y)), b = Math.Max(0, _layout.LastPageAt(vis.Bottom));
         var (s, e) = OrderedSelection();
         InvalidatePages(Math.Max(a, s.Page), Math.Min(b, e.Page));
     }
@@ -397,7 +397,7 @@ public sealed partial class PdfViewport
     private LinkTarget? HitLink(Point content)
     {
         if (_layout.Count == 0) return null;
-        int p = _layout.PageAt(content.Y);
+        int p = _layout.PageAt(content);
         if (p < 0 || content.Y > _layout.Bottom(p)) return null;
         if (!_pages.TryGetValue(p, out var info)) return null;
         var pt = _layout.ToPage(p, content);
@@ -722,7 +722,7 @@ public sealed partial class PdfViewport
     private (int Page, PdfPoint Point)? HitPage(Point content, bool clampToPage)
     {
         if (_layout.Count == 0) return null;
-        int p = clampToPage ? _layout.NearestPageAt(content.Y) : _layout.PageAt(content.Y);
+        int p = clampToPage ? _layout.NearestPageAt(content) : _layout.PageAt(content);
         if (p < 0) return null;
         var r = _layout.PageRect(p);
         if (!clampToPage && !(content.X >= r.X && content.X <= r.Right && content.Y >= r.Y && content.Y <= r.Bottom)) return null;

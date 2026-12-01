@@ -123,7 +123,7 @@ public sealed partial class DocumentTab : ObservableObject
     {
         CurrentPage = Active.CurrentPage;
         ZoomLabel = $"{Math.Round(Active.Zoom * 100)}%";
-        PageLabel = Strings.PageOf(Active.CurrentPage + 1, PageCount);
+        PageLabel = Strings.PageOf(Active.CurrentPage + 1, PageCount, Active.CurrentRowLastPage + 1);
         ViewStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -132,6 +132,7 @@ public sealed partial class DocumentTab : ObservableObject
         foreach (var v in Viewports())
         {
             v.Appearance = Shell.EffectiveAppearance;
+            v.Spread = (PageSpread)(int)settings.PageSpread;
             v.RulerEnabled = settings.RulerEnabled && ReferenceEquals(v, Active);
         }
     }
@@ -159,6 +160,7 @@ public sealed partial class DocumentTab : ObservableObject
         {
             var second = CreateViewport();
             second.Appearance = Primary.Appearance;
+            second.Spread = Primary.Spread;
             second.Document = Document;
             second.RestoreAnchor(Primary.GetAnchor());
             Secondary = second;

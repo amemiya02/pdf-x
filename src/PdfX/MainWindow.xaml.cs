@@ -232,7 +232,13 @@ public sealed partial class MainWindow : Window, IShellHost
     private void UpdateSidebar(bool animate)
     {
         bool show = ViewModel.IsSidebarOpen && ViewModel.HasDocument && !_fullScreen;
-        if (show == _sidebarShown && animate) return;
+        if (show == _sidebarShown && animate)
+        {
+            // Nothing to animate, but the title row still has to make room for the sidebar toggle
+            // when the first document opens with the sidebar closed.
+            if (!show) ToggleInset.Width = new GridLength(ViewModel.HasDocument ? CollapsedToggleInset : 12);
+            return;
+        }
         _sidebarShown = show;
         int run = ++_sidebarRun; // a newer toggle supersedes an animation still in flight
 

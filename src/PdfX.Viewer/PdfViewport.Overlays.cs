@@ -118,7 +118,7 @@ public sealed partial class PdfViewport
             // Only the visible part matters; the rest is redrawn when it scrolls in.
             var vis = VisibleContentRect();
             first = Math.Max(first, Math.Max(0, _layout.PageAt(vis.Y)));
-            last = Math.Min(last, Math.Max(0, _layout.PageAt(vis.Bottom)));
+            last = Math.Min(last, Math.Max(0, _layout.LastPageAt(vis.Bottom)));
             if (first > last) return;
         }
         var top = _layout.PageRect(first);
@@ -291,7 +291,7 @@ public sealed partial class PdfViewport
     {
         if (!IsReady) return;
         var c = ViewportToContent(new Point(0, ViewportHeight * 0.25));
-        int p = Math.Clamp(_layout.NearestPageAt(c.Y), 0, _layout.Count - 1);
+        int p = Math.Clamp(_layout.NearestPageAt(c), 0, _layout.Count - 1);
         var pt = _layout.ToPage(p, c);
         _rulerPage = p;
         _rulerLine = -1;

@@ -35,6 +35,17 @@ public enum PaperTone
     Night,
 }
 
+/// <summary>How pages are arranged on screen.</summary>
+public enum PageSpreadMode
+{
+    /// <summary>One page per row.</summary>
+    Single,
+    /// <summary>Two facing pages per row: 1–2, 3–4, …</summary>
+    TwoPage,
+    /// <summary>Two facing pages, the first page on its own: 1, 2–3, 4–5, …</summary>
+    Book,
+}
+
 /// <summary>Panel shown in the sidebar.</summary>
 public enum SidebarPanel
 {
@@ -84,6 +95,9 @@ public sealed class AppSettings : IVersionedDocument
 
     /// <summary>Page tint.</summary>
     public PaperTone PageAppearance { get; set; } = PaperTone.Original;
+
+    /// <summary>One page per row, or facing pages.</summary>
+    public PageSpreadMode PageSpread { get; set; } = PageSpreadMode.Single;
 
     /// <summary>When true, pages switch to <see cref="PaperTone.Night"/> whenever the effective theme is dark.</summary>
     public bool NightPaperFollowsDarkTheme { get; set; }
@@ -146,6 +160,7 @@ public sealed class AppSettings : IVersionedDocument
         SidebarWidth = double.IsFinite(SidebarWidth) ? Math.Clamp(SidebarWidth, MinSidebarWidth, MaxSidebarWidth) : 240;
         if (!Enum.IsDefined(Theme)) Theme = AppTheme.System;
         if (!Enum.IsDefined(Language)) Language = AppLanguage.System;
+        if (!Enum.IsDefined(PageSpread)) PageSpread = PageSpreadMode.Single;
         if (!Enum.IsDefined(PageAppearance)) PageAppearance = PaperTone.Original;
         if (!Enum.IsDefined(SidebarPanel)) SidebarPanel = SidebarPanel.Thumbnails;
         if (!Enum.IsDefined(DefaultZoom)) DefaultZoom = DefaultZoomMode.FitWidth;

@@ -32,8 +32,8 @@ with your tabs, a sidebar, and the document. No toolbar, no status bar.
   “Fig. 2”, “Table 1”, “Eq. (4)” or “[12]”, and the target appears in a floating card.
 - **Keyboard-first.** Command palette (`Ctrl+K`), optional Vim keys and link hints, alongside
   ordinary mouse and touchpad use.
-- **Made for reading.** Reading ruler, Sepia and Night paper, split view, and highlights with
-  notes you can export as Markdown.
+- **Made for reading.** Single or two-page spreads (with the cover alone, like a book), split
+  view, reading ruler, Sepia and Night paper, and highlights with notes you can export as Markdown.
 - **Picks up where you left off.** Tabs, positions and zoom come back on the next launch.
 - **LaTeX-friendly.** SyncTeX in both directions.
 - **Updates itself** with one click, verified against the checksum GitHub publishes.

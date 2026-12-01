@@ -90,6 +90,10 @@ public static class Strings
     public static string SplitRight => T("Side by side", "左右分屏");
     public static string SplitDown => T("Stacked", "上下分屏");
     public static string SplitOff => T("Single", "单栏");
+    public static string PageLayout => T("Page layout", "页面布局");
+    public static string LayoutSingle => T("Single page", "单页");
+    public static string LayoutTwoPage => T("Two pages", "双页");
+    public static string LayoutBook => T("Two pages, cover alone", "双页（封面单独）");
     public static string ReadingRuler => T("Reading ruler", "阅读标尺");
     public static string Paper => T("Paper", "纸张");
     public static string PaperOriginal => T("Original", "原色");
@@ -281,6 +285,9 @@ public static class Strings
     ];
 
     public static string PageOf(int page, int count) => $"{page} / {count}";
+    /// <summary>"4 / 107", or "4–5 / 107" when a spread shows two pages.</summary>
+    public static string PageOf(int page, int count, int lastPage) =>
+        lastPage > page ? $"{page}–{lastPage} / {count}" : PageOf(page, count);
     public static string PageNumber(int page) => IsChinese ? $"第 {page} 页" : $"Page {page}";
     public static string ResultCount(int count, bool capped) =>
         IsChinese ? $"{count}{(capped ? "+" : "")} 个结果" : count == 1 ? "1 result" : $"{count}{(capped ? "+" : "")} results";
