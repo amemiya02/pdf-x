@@ -138,6 +138,7 @@ internal static class CoverCache
         try
         {
             if (document.IsPasswordProtected || document.PageCount == 0) return null;
+            if (document.IsFilledIn) return null; // nor is what the reader has filled in
             var size = document.PageSizes[0];
             float w = size.Width > 0 ? size.Width : 612f, h = size.Height > 0 ? size.Height : 792f;
             float scale = pixelWidth / w;
@@ -145,7 +146,7 @@ internal static class CoverCache
             int height = Math.Clamp((int)Math.Ceiling(h * scale - 0.01f), 1, pixelWidth * 2);
 
             using var tile = await document.RenderAsync(new TileRequest(0, scale, 0, 0, pixelWidth, height), RenderPriority.Thumbnail, ct);
-            if (tile is null) return null;
+            if (tile is null || document.IsFilledIn) return null;
 
             int tw = tile.Width, th = tile.Height;
             var pixels = new byte[tw * th * 4];

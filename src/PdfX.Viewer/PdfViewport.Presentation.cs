@@ -28,6 +28,7 @@ public sealed partial class PdfViewport
         set
         {
             if (_presenting == value || _closed) return;
+            LeaveForm();
             _pressPending = false;
             _pressLink = null;
             if (_selDragging) FinishDrag();

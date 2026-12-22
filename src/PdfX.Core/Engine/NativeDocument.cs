@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using PdfX.Core.Interop;
 
@@ -15,9 +14,6 @@ internal sealed unsafe partial class NativeDocument : IDisposable
     private readonly LruCache<int, LoadedPage> _pages;
     private readonly PageGeometry[] _geometry;
     private nint _handle;
-    // Form fields are drawn by PDFium's form module, not with the page. Zero without a form.
-    private nint _form;
-    private Pdfium.FPDF_FORMFILLINFO* _formInfo;
 
     private sealed class LoadedPage(nint handle, PageGeometry geometry, nint form)
     {
@@ -42,12 +38,7 @@ internal sealed unsafe partial class NativeDocument : IDisposable
         PageCount = Math.Max(0, Pdfium.FPDF_GetPageCount(handle));
         _geometry = new PageGeometry[PageCount];
         _pages = new LruCache<int, LoadedPage>(PageCacheSize, static p => p.Close());
-        if (Pdfium.FPDF_GetFormType(handle) != Pdfium.FORMTYPE_NONE)
-        {
-            _formInfo = (Pdfium.FPDF_FORMFILLINFO*)NativeMemory.AllocZeroed((nuint)sizeof(Pdfium.FPDF_FORMFILLINFO));
-            _formInfo->version = 1;
-            _form = Pdfium.FPDFDOC_InitFormFillEnvironment(handle, _formInfo);
-        }
+        InitializeForm();
     }
 
     public int PageCount { get; }
@@ -231,15 +222,19 @@ internal sealed unsafe partial class NativeDocument : IDisposable
             throw new ArgumentOutOfRangeException(nameof(index));
         if (_pages.TryGet(index, out var cached))
             return cached;
+        var page = LoadPage(index);
+        _pages.Add(index, page);
+        return page;
+    }
 
+    private LoadedPage LoadPage(int index)
+    {
         nint handle = Pdfium.FPDF_LoadPage(_handle, index);
         if (handle == 0)
             throw new PdfLoadException($"Page {index + 1} could not be loaded.");
         if (_form != 0)
             Pdfium.FORM_OnAfterLoadPage(handle, _form);
-        var page = new LoadedPage(handle, GeometryOf(index, handle), _form);
-        _pages.Add(index, page);
-        return page;
+        return new LoadedPage(handle, GeometryOf(index, handle), _form);
     }
 
     private nint GetTextPage(LoadedPage page)
@@ -297,12 +292,9 @@ internal sealed unsafe partial class NativeDocument : IDisposable
         if (_handle == 0)
             return;
         _pages.Clear();
-        if (_form != 0)
-            Pdfium.FPDFDOC_ExitFormFillEnvironment(_form);
+        CloseForm();
         Pdfium.FPDF_CloseDocument(_handle);
-        NativeMemory.Free(_formInfo);
-        _form = 0;
-        _formInfo = null;
+        FreeFormHost();
         _handle = 0;
         _file.Dispose();
     }

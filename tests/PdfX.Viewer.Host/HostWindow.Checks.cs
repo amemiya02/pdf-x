@@ -76,6 +76,14 @@ public sealed partial class HostWindow
         await Step("sent before shown", () => CheckSentBeforeShownAsync(path));
         await Step("fitted page", () => CheckFittedPageAsync(path));
         await Step("few pages", () => CheckFewPagesAsync(path));
+        await Step("forms: which tiles", () => { CheckTouchedTiles(); return Task.CompletedTask; });
+        await Step("forms: keyboard", () => WithFormAsync(path, "blank-form.pdf", CheckFormKeysAsync));
+        await Step("forms: mouse", () => WithFormAsync(path, "blank-form.pdf", CheckFormMouseAsync));
+        await Step("forms: in a hurry", () => WithFormAsync(path, "blank-form.pdf", CheckFormHurryAsync));
+        await Step("forms: odd ones", () => WithFormAsync(path, "odd-form.pdf", CheckOddFormAsync));
+        await Step("forms: view", () => WithFormAsync(path, "blank-form.pdf", CheckFormViewAsync));
+        await Step("forms: two views", () => WithFormAsync(path, "blank-form.pdf", CheckFormTwoViewsAsync));
+        await Step("forms: not to be filled in", () => CheckFormNoticesAsync(path));
         await Step("long document", () => CheckLongAsync(path));
         Check(_lost == 0, $"the view always arrived where it was sent ({_lost} times not)");
     }

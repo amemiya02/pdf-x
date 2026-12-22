@@ -13,6 +13,8 @@ public interface IShellHost
     Task<IReadOnlyList<string>> PickPdfFilesAsync();
     Task<string?> AskPasswordAsync(string fileName, bool previousWasWrong);
     void Notify(string message);
+    /// <summary>Whether a newer version of the file is worth losing what was filled in. Null when it cannot be asked now.</summary>
+    Task<bool?> AskToReloadAsync(DocumentTab tab);
     void ShowFind(string? seed);
     bool IsDarkTheme { get; }
 }
@@ -366,6 +368,7 @@ public sealed partial class ShellViewModel : ObservableObject
 
     /// <summary>Says something to the reader in passing.</summary>
     public void Notify(string message) => _host.Notify(message);
+    internal Task<bool?> AskToReloadAsync(DocumentTab tab) => _host.AskToReloadAsync(tab);
 
     /// <summary>
     /// Opens the document that was being read first, so it is there at once however many others there

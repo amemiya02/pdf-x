@@ -88,6 +88,7 @@ public sealed partial class DocumentView : UserControl
         v.PreviewRequested += (s, e) => PortalRequested?.Invoke(this, new PortalRequest(Tab, s, e, FromHover: false));
         v.ExternalLinkRequested += (_, uri) => OpenExternal(uri);
         v.InverseSearchRequested += (_, e) => InverseSearchRequested?.Invoke(this, e);
+        v.FormNoticeRaised += (_, notice) => Tab.Shell.Notify(Strings.OfForm(notice));
         v.ContextRequested += Viewport_ContextRequested;
     }
 

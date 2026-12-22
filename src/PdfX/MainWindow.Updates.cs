@@ -178,6 +178,7 @@ public sealed partial class MainWindow
     {
         if (_installingUpdate) return;
         if (_outputBusy) { Notify(Strings.JobRunning); return; } // it ends with a restart
+        if (!await MayDropEntriesAsync(_ => true) || _installingUpdate) return;
         _installingUpdate = true;
 
         var status = new TextBlock { Text = string.Format(Strings.DownloadingFormat, 0) };
@@ -253,6 +254,7 @@ public sealed partial class MainWindow
             return;
         }
 
+        foreach (var tab in ViewModel.Tabs) tab.KeepEntries(); // the window stays open after all
         if (failure is null) return; // cancelled
         App.Log(failure);
         _ = Task.Run(() => UpdateInstaller.CleanUp(appDirectory));

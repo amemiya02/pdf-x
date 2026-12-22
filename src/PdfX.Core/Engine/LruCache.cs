@@ -48,6 +48,13 @@ internal sealed class LruCache<TKey, TValue>(int capacity, Action<TValue>? onEvi
             onEvict?.Invoke(evicted);
     }
 
+    /// <summary>What is in it now, most recent first. Does not count as using the entries.</summary>
+    public List<(TKey Key, TValue Value)> Snapshot()
+    {
+        lock (_gate)
+            return [.. _order];
+    }
+
     /// <summary>Removes every entry, invoking the eviction callback for each.</summary>
     public void Clear()
     {

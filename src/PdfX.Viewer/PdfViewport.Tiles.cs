@@ -12,7 +12,7 @@ namespace PdfX.Viewer;
 
 public sealed partial class PdfViewport
 {
-    private const int TileSize = 512;
+    internal const int TileSize = 512;
     private const int PreviewLongEdge = 320;
     private const int MaxUploadsPerTick = 8;
     private const int MaxPrefetchTiles = 48;
@@ -25,7 +25,7 @@ public sealed partial class PdfViewport
         public readonly double Distance = distance;
     }
 
-    private readonly record struct Completion(TileKey Key, CanvasBitmap? Bitmap, int Generation, CancellationTokenSource Cts, bool Failed);
+    private readonly record struct Completion(TileKey Key, CanvasBitmap? Bitmap, int Generation, int Entries, CancellationTokenSource Cts, bool Failed);
 
     private static readonly Comparison<Want> WantOrder = static (a, b) =>
     {
@@ -82,7 +82,7 @@ public sealed partial class PdfViewport
                 for (int tx = tx0; tx <= tx1; tx++)
                 {
                     var key = new TileKey(doc, p, _rotation, _scaleKey, tx, ty);
-                    if (TileCache.Contains(key) || _failed.Contains(key)) continue;
+                    if (TileCache.IsCurrent(key) || _failed.Contains(key)) continue;
                     var r = TileDipRect(left, top, tx, ty, wpx, hpx, pxPerDip);
                     bool visible = r.Right > vis.X && r.X < vis.Right && r.Bottom > vis.Y && r.Y < vis.Bottom;
                     if (visible) visibleMissing = true;
@@ -94,6 +94,7 @@ public sealed partial class PdfViewport
             }
         }
         if (_presenting) WantNeighbours(doc, ref prefetch);
+        if (!visibleMissing) UncoverFields();
         if (!visibleMissing) DropHeldTiles();
         else foreach (var (old, _) in _heldTiles) TileCache.KeepPages(old, first, last);
 
@@ -107,13 +108,13 @@ public sealed partial class PdfViewport
         }
 
         _wants.Sort(WantOrder);
-        int gen = _gen, devGen = _deviceGen;
+        int gen = _gen, devGen = _deviceGen, entries = _entries.Count;
         foreach (var w in _wants)
         {
             if (_pending.ContainsKey(w.Key)) continue;
             var cts = new CancellationTokenSource();
             _pending[w.Key] = cts;
-            _ = RenderTileAsync(doc, device, w.Key, w.Request, w.Priority, cts, gen, devGen);
+            _ = RenderTileAsync(doc, device, w.Key, w.Request, w.Priority, cts, gen, devGen, entries);
         }
         TrimPageInfos();
     }
@@ -121,7 +122,7 @@ public sealed partial class PdfViewport
     private void WantPreview(PdfDocument doc, int p, double distance)
     {
         var key = new TileKey(doc, p, _rotation, TileCache.PreviewScale, 0, 0);
-        if (TileCache.Contains(key) || _failed.Contains(key)) return;
+        if (TileCache.IsCurrent(key) || _failed.Contains(key)) return;
         float w = _layout.TurnedWidthPt(p), h = _layout.TurnedHeightPt(p);
         float ps = PreviewLongEdge / Math.Max(w, h);
         int pw = Math.Max(1, (int)Math.Ceiling(w * ps - 0.01));
@@ -154,7 +155,7 @@ public sealed partial class PdfViewport
                     for (int tx = 0; tx * TileSize < wpx; tx++)
                     {
                         var tile = new TileKey(doc, p, _rotation, key, tx, ty);
-                        if (TileCache.Contains(tile) || _failed.Contains(tile)) continue;
+                        if (TileCache.IsCurrent(tile) || _failed.Contains(tile)) continue;
                         if (++prefetch > MaxPrefetchTiles) return;
                         AddWant(new Want(tile, TileRequestFor(p, scale, tx, ty, wpx, hpx), RenderPriority.Prefetch, prefetch));
                     }
@@ -175,7 +176,7 @@ public sealed partial class PdfViewport
     }
 
     private async Task RenderTileAsync(PdfDocument doc, CanvasDevice device, TileKey key, TileRequest req,
-        RenderPriority priority, CancellationTokenSource cts, int gen, int devGen)
+        RenderPriority priority, CancellationTokenSource cts, int gen, int devGen, int entries)
     {
         CanvasBitmap? bitmap = null;
         bool failed = false;
@@ -195,7 +196,7 @@ public sealed partial class PdfViewport
         {
             try { tile?.Dispose(); } catch { }
         }
-        _completions.Enqueue(new Completion(key, bitmap, gen * 65536 + devGen, cts, failed));
+        _completions.Enqueue(new Completion(key, bitmap, gen * 65536 + devGen, entries, cts, failed));
         if (Interlocked.Exchange(ref _drainQueued, 1) == 0)
         {
             if (!_dq.TryEnqueue(DispatcherQueuePriority.Normal, DrainCompletions))
@@ -252,7 +253,7 @@ public sealed partial class PdfViewport
             bool current = !_closed && c.Generation == _gen * 65536 + _deviceGen;
             if (c.Failed && current) _failed.Add(c.Key);
             if (c.Bitmap == null) continue;
-            if (!current) { c.Bitmap.Dispose(); continue; }
+            if (!current || IsOutdated(c.Key, c.Entries)) { c.Bitmap.Dispose(); continue; }
             if (TileCache.Add(c.Key, c.Bitmap))
             {
                 uploaded++;
@@ -260,7 +261,7 @@ public sealed partial class PdfViewport
                 if (c.Key.Rotation == _rotation) InvalidateContent(DirtyRectFor(c.Key));
             }
         }
-        if (uploaded > 0 && _heldTiles.Count > 0) UpdateTiles(); // may have been the last one waited for
+        if (uploaded > 0 && (_heldTiles.Count > 0 || _leaving.Count > 0)) UpdateTiles(); // may have been the last one waited for
         if (!_completions.IsEmpty && Interlocked.Exchange(ref _drainQueued, 1) == 0)
             _dq.TryEnqueue(DispatcherQueuePriority.Low, DrainCompletions);
     }

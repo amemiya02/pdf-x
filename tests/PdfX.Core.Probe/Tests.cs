@@ -4,7 +4,7 @@ using PdfX.Core;
 
 namespace PdfX.Core.Probe;
 
-internal static class Tests
+internal static partial class Tests
 {
     private static bool Near(float a, float b, float tolerance = 0.5f) => MathF.Abs(a - b) <= tolerance;
 
@@ -577,6 +577,7 @@ internal static class Tests
             using (var shown = await form.RenderAsync(new TileRequest(0, 1, 0, 0, 612, 792), RenderPriority.Visible))
                 p.Check("print: the open form is untouched", IsDark(Pixel(shown!, 200, 82)));
             form.Release();
+            await PrintFilledForm(p, workDir, hdc);
 
             using var cancelled = new CancellationTokenSource();
             try

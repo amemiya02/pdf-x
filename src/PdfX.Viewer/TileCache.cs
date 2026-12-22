@@ -22,6 +22,7 @@ internal static class TileCache
         public TileKey Key;
         public CanvasBitmap Bitmap = null!;
         public long Bytes;
+        public bool Stale;
     }
 
     private static readonly Lock Gate = new();
@@ -48,6 +49,42 @@ internal static class TileCache
     public static bool Contains(in TileKey key)
     {
         lock (Gate) return Map.ContainsKey(key);
+    }
+
+    /// <summary>False also for a bitmap from before a form field on it was filled in, which is only good until the new one is there.</summary>
+    public static bool IsCurrent(in TileKey key)
+    {
+        lock (Gate) return Map.TryGetValue(key, out var node) && !node.Value.Stale;
+    }
+
+    /// <summary>These parts of the pages look different now.</summary>
+    public static void MarkStale(PdfDocument doc, IReadOnlyList<FormArea> areas)
+    {
+        lock (Gate)
+            foreach (var entry in Lru)
+                if (ReferenceEquals(entry.Key.Doc, doc) && Touches(entry.Key, areas)) entry.Stale = true;
+    }
+
+    /// <summary>Whether any of the areas shows on a tile.</summary>
+    public static bool Touches(in TileKey key, IReadOnlyList<FormArea> areas)
+    {
+        foreach (var area in areas)
+        {
+            if (area.PageIndex != key.Page) continue;
+            if (key.Scale == PreviewScale) return true;
+            var size = key.Doc.PageSizes[key.Page];
+            var r = area.Bounds;
+            var (x, y, width, height) = key.Rotation switch
+            {
+                PageRotation.Quarter => (size.Height - r.Bottom, r.X, r.Height, r.Width),
+                PageRotation.Half => (size.Width - r.Right, size.Height - r.Bottom, r.Width, r.Height),
+                PageRotation.ThreeQuarter => (r.Y, size.Width - r.Right, r.Height, r.Width),
+                _ => (r.X, r.Y, r.Width, r.Height),
+            };
+            double tile = PdfViewport.TileSize / (key.Scale / 1000.0 * PageLayout.DipPerPt); // side in points
+            if (x < (key.X + 1) * tile && x + width > key.X * tile && y < (key.Y + 1) * tile && y + height > key.Y * tile) return true;
+        }
+        return false;
     }
 
     /// <summary>Adds a bitmap (ownership transfers to the cache). Returns false if it was rejected.</summary>

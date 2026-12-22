@@ -129,7 +129,7 @@ internal static class AnchorTests
     }
 
     /// <summary>Lets the page tree refer to objects that do not exist, without changing any offset.</summary>
-    private static void BreakPages(string path, params int[] pages)
+    internal static void BreakPages(string path, params int[] pages)
     {
         string pdf = Encoding.Latin1.GetString(File.ReadAllBytes(path));
         int start = pdf.IndexOf("/Kids [", StringComparison.Ordinal) + 7, end = pdf.IndexOf(']', start);

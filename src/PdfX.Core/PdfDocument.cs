@@ -14,7 +14,7 @@ namespace PdfX.Core;
 /// every member here is safe to call from the UI thread and never blocks it.
 /// Instances are reference counted so tabs, split panes and portals can share one.
 /// </summary>
-public sealed class PdfDocument
+public sealed partial class PdfDocument
 {
     private const int TextCacheSize = 32;
     private const int LinkCacheSize = 128;
@@ -176,9 +176,9 @@ public sealed class PdfDocument
     }
 
     /// <summary>
-    /// Writes a copy of the file, optionally with highlights as standard annotations other readers
-    /// show and can edit. Without highlights the copy is byte for byte the original. It is made from
-    /// the open file, so it also works after the original was moved, deleted or replaced. Throws
+    /// Writes a copy of the file with everything filled in, optionally with highlights as standard
+    /// annotations other readers show and can edit. Without either the copy is byte for byte the
+    /// original. It is made from the open file, so it also works after the original was moved, deleted or replaced. Throws
     /// <see cref="PdfFileChangedException"/> when the original was rewritten in place.
     /// </summary>
     public async Task SaveCopyAsync(string destination, IReadOnlyList<HighlightAnnotation> highlights, CancellationToken ct = default)
@@ -188,12 +188,13 @@ public sealed class PdfDocument
         string target = Path.GetFullPath(destination);
         // Written beside the target and moved into place, so a failure never leaves half a PDF there.
         string temporary = target + $".{Guid.NewGuid():N}.tmp";
+        int entered = 0;
         AddRef();
         try
         {
             if (await Task.Run(() => IsFile(target), CancellationToken.None).ConfigureAwait(false))
                 throw new IOException("A copy cannot replace the file it is made from.");
-            if (highlights.Count == 0)
+            if (highlights.Count == 0 && await OnPdfiumAsync(() => _entries.Count).ConfigureAwait(false) == 0)
             {
                 var source = await OnPdfiumAsync(() => { EnsureUnchanged(); return Native.Source; }).ConfigureAwait(false);
                 await Task.Run(() =>
@@ -207,6 +208,7 @@ public sealed class PdfDocument
                 await OnPdfiumAsync(() =>
                 {
                     ct.ThrowIfCancellationRequested();
+                    entered = _entered;
                     using var native = OpenPrivate();
                     native.AddHighlights(highlights, ct);
                     using var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
@@ -217,6 +219,7 @@ public sealed class PdfDocument
             await OnPdfiumAsync(() => { EnsureUnchanged(); return true; }).ConfigureAwait(false); // while it was being read, too
             ct.ThrowIfCancellationRequested();
             await Task.Run(() => File.Move(temporary, target, overwrite: true), CancellationToken.None).ConfigureAwait(false);
+            _saved = entered;
         }
         catch
         {
@@ -245,11 +248,18 @@ public sealed class PdfDocument
         finally { Release(); }
     }
 
-    /// <summary>A second instance to change and throw away. PDFium thread only.</summary>
+    /// <summary>A second instance to change and throw away, filled in like this one. PDFium thread only.</summary>
     private NativeDocument OpenPrivate()
     {
         EnsureUnchanged();
-        return Native.OpenAgain(_password);
+        var native = Native.OpenAgain(_password);
+        try { FillIn(native); }
+        catch
+        {
+            native.Dispose();
+            throw;
+        }
+        return native;
     }
 
     private void EnsureUnchanged()
@@ -374,6 +384,7 @@ public sealed class PdfDocument
         }, PdfiumThread.ControlPriority, lifo: false, CancellationToken.None, CancellationToken.None);
         _texts.Clear();
         _links.Clear();
+        _fields.Clear();
     }
 
     /// <summary>Lazily built, per-document index of Smart Jump targets.</summary>
