@@ -38,7 +38,8 @@ public sealed partial class HostWindow : Window
         {
             // Somebody may be working on this desktop: stay out of the way, and out of reach of a stray click.
             AppWindow.IsShownInSwitchers = false;
-            AppWindow.Move(new PointInt32(-20000, -20000));
+            int place = OwnPlace();
+            AppWindow.Move(new PointInt32(-20000 - place % 10 * 1200, -20000 - place / 10 * 1000));
         }
 
         _viewport.ViewChanged += (s, e) => _viewChangedCount++;
@@ -50,6 +51,19 @@ public sealed partial class HostWindow : Window
 
         Application.Current.UnhandledException += (s, e) => Log("UNHANDLED " + e.Exception);
         root.Loaded += async (s, e) => await RunAsync();
+    }
+
+    private static Mutex? s_place;
+
+    /// <summary>A number no other running self test has, so that no window lies over another: what is at a point is asked of Windows.</summary>
+    private static int OwnPlace()
+    {
+        for (int i = 0; ; i++)
+        {
+            s_place = new Mutex(false, $"PdfX.Viewer.Host.Place{i}", out bool isNew);
+            if (isNew || i == 99) return i;
+            s_place.Dispose();
+        }
     }
 
     private void Log(string line)

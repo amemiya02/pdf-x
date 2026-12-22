@@ -4,6 +4,8 @@ using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -82,13 +84,17 @@ public sealed partial class PdfViewport : UserControl
         _canvas = new CanvasVirtualControl
         {
             ClearColor = Colors.Transparent,
-            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left, // the grid around it is centred: twice would round twice
             VerticalAlignment = VerticalAlignment.Top,
             Width = 1, Height = 1,
         };
+        // The field being filled in lies over the pages, in the same units.
+        var pages = new Grid { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+        pages.Children.Add(new PageLayer(this) { Children = { _canvas } });
+        pages.Children.Add(_formLayer = new FormLayer(this));
         _sv = new ScrollViewer
         {
-            Content = _canvas,
+            Content = pages,
             ZoomMode = Microsoft.UI.Xaml.Controls.ZoomMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -101,6 +107,8 @@ public sealed partial class PdfViewport : UserControl
             MaxZoomFactor = (float)_maxZoom,
             Background = new SolidColorBrush(Colors.Transparent),
         };
+        // The document scrolls for screen readers. This would only stand between it and the form field.
+        AutomationProperties.SetAccessibilityView(_sv, AccessibilityView.Raw);
         _rulerCanvas = new CanvasControl
         {
             ClearColor = Colors.Transparent,
@@ -137,6 +145,7 @@ public sealed partial class PdfViewport : UserControl
         AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => EndPan()), true);
 
         HookInput();
+        HookForms();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -152,7 +161,7 @@ public sealed partial class PdfViewport : UserControl
             var old = _doc;
             ResetDocumentState();
             _doc = value?.AddRef();
-            if (_doc != null) TileCache.RegisterViewer(_doc);
+            if (_doc != null) { TileCache.RegisterViewer(_doc); AttachForm(_doc); }
             if (old != null)
             {
                 TileCache.UnregisterViewer(old);
@@ -185,6 +194,7 @@ public sealed partial class PdfViewport : UserControl
         ResetRevisionState();
         HoldTiles(old);
         _doc = document;
+        AttachForm(document);
         try { old.Release(); } catch { }
 
         // With the same pages the view does not have to move at all, not even by a rounding error.
@@ -259,6 +269,7 @@ public sealed partial class PdfViewport : UserControl
         {
             if (_painter.Appearance == value) return;
             _painter.Appearance = value;
+            if (_editor is { } editor) ColourEditor(editor);
             _canvas.Invalidate();
             if (_rulerEnabled) _rulerCanvas.Invalidate();
         }
@@ -681,6 +692,8 @@ public sealed partial class PdfViewport : UserControl
         _layout = new PageLayout(sizes, OuterPadding, Gap, _spread, _rotation);
         _turned = null;
         ApplyCanvasSize();
+        ClearLeaving(); // no longer where their fields are
+        PlaceEditor();
     }
 
     private void ApplyCanvasSize()
@@ -713,6 +726,7 @@ public sealed partial class PdfViewport : UserControl
     /// <summary>Drops everything that was read from the file or points into its text.</summary>
     private void ResetRevisionState()
     {
+        if (_doc is { } doc) DetachForm(doc);
         _gen++;
         ForgetReaderDocument();
         CancelAllRequests();
@@ -959,6 +973,8 @@ public sealed partial class PdfViewport : UserControl
             _pendingAnchor = _presenting ? null : PlaceAtRest();
             _needsInitialView = true;
         }
+        CloseEditor();
+        ClearLeaving();
         _loaded = false;
         StopAnimations();
         UnhookRendering();

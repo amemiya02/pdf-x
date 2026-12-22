@@ -262,8 +262,18 @@ internal sealed class UiaDocument : UiaElement, ITextProvider2, IScrollProvider
         UiaId.Parent => _parent.Resolve(),
         UiaId.FirstChild => Uia.Pointer<IRawElementProviderFragment>(NearMarks().FirstOrDefault()),
         UiaId.LastChild => Uia.Pointer<IRawElementProviderFragment>(NearMarks(backwards: true).FirstOrDefault()),
-        _ => 0, // the only child
+        UiaId.NextSibling => FieldInUse(),
+        _ => 0,
     };
+
+    private nint FieldInUse()
+    {
+        if (!OnUi(v => v.ReaderForm is not null)) return 0;
+        nint last = _parent.LastChild();
+        if (last == 0 || Uia.Object<UiaDocument>(last) is null) return last;
+        System.Runtime.InteropServices.Marshal.Release(last); // the field has been left meanwhile, so this is it
+        return 0;
+    }
 
     protected override nint Pattern(int id) => id switch
     {

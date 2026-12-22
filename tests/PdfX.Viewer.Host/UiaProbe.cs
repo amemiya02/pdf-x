@@ -73,8 +73,12 @@ internal static partial class UiaProbe
         }
         public void HandleFocusChangedEvent(IUIAutomationElement sender)
         {
-            // Told of every program. An element that says it does not have the focus is passed over, as NVDA does.
-            try { if (sender.GetCurrentProcessId() == process && sender.GetCurrentHasKeyboardFocus()) say($"focus on {(sender.GetCurrentName() is { Length: > 0 } name ? name : sender.GetCurrentClassName())}"); }
+            // Told of every program. NVDA passes over an element that says it does not have the focus, so that is said here.
+            try
+            {
+                if (sender.GetCurrentProcessId() != process) return;
+                say($"focus {(sender.GetCurrentHasKeyboardFocus() ? "on" : "not on")} {(sender.GetCurrentName() is { Length: > 0 } name ? name : sender.GetCurrentClassName())}");
+            }
             catch (COMException) { }
         }
     }

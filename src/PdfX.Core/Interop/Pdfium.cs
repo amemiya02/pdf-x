@@ -20,11 +20,34 @@ internal static unsafe partial class Pdfium
     public const int FPDF_PRINTING = 0x800;
 
     public const int FORMTYPE_NONE = 0;
+    public const int FORMTYPE_ACRO_FORM = 1;
+    public const int FPDF_FORMFIELD_PUSHBUTTON = 1;
+    public const int FPDF_FORMFIELD_CHECKBOX = 2;
+    public const int FPDF_FORMFIELD_RADIOBUTTON = 3;
+    public const int FPDF_FORMFIELD_COMBOBOX = 4;
+    public const int FPDF_FORMFIELD_LISTBOX = 5;
+    public const int FPDF_FORMFIELD_TEXTFIELD = 6;
+    public const int FPDF_FORMFIELD_SIGNATURE = 7;
+    public const int FPDF_FORMFLAG_READONLY = 1 << 0;
+    public const int FPDF_FORMFLAG_TEXT_MULTILINE = 1 << 12;
+    public const int FPDF_FORMFLAG_TEXT_PASSWORD = 1 << 13;
+    public const int FPDF_FORMFLAG_TEXT_FILESELECT = 1 << 20; // not named in the headers (ISO 32000-1, table 228)
+    public const int FPDF_FORMFLAG_CHOICE_EDIT = 1 << 18;
+    public const int FPDF_FORMFLAG_CHOICE_MULTI_SELECT = 1 << 21;
+    public const int FPDF_ANNOT_AACTION_KEY_STROKE = 12;
+    public const int FPDF_ANNOT_AACTION_CALCULATE = 15;
+    public const int FWL_VKEY_Tab = 0x09;
+
     public const int FLAT_PRINT = 1;
     public const uint FPDF_NO_INCREMENTAL = 1 << 1;
 
     public const int FPDF_ANNOT_HIGHLIGHT = 9;
+    public const int FPDF_ANNOT_WIDGET = 20;
+    public const int FPDF_ANNOT_FLAG_INVISIBLE = 1 << 0;
+    public const int FPDF_ANNOT_FLAG_HIDDEN = 1 << 1;
     public const int FPDF_ANNOT_FLAG_PRINT = 1 << 2;
+    public const int FPDF_ANNOT_FLAG_NOVIEW = 1 << 5;
+    public const int FPDF_ANNOT_FLAG_READONLY = 1 << 6;
     public const int FPDFANNOT_COLORTYPE_Color = 0;
 
     public const int FPDFBitmap_BGRA = 4;
@@ -76,7 +99,7 @@ internal static unsafe partial class Pdfium
 
     /// <summary>
     /// Version 1 of the structure as compiled without XFA; the fields after <c>xfa_disabled</c> are
-    /// only read by version 2 and stay zero. Every callback may be null for a display-only viewer.
+    /// only read by version 2 and stay zero. PDFium checks every callback for null before using it.
     /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct FPDF_FORMFILLINFO
@@ -135,6 +158,22 @@ internal static unsafe partial class Pdfium
     [LibraryImport(Lib)]
     public static partial void FPDF_FFLDraw(nint form, nint bitmap, nint page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
 
+    [LibraryImport(Lib)] public static partial int FORM_OnKeyDown(nint form, nint page, int keyCode, int modifier);
+    [LibraryImport(Lib)] public static partial int FORM_OnChar(nint form, nint page, int character, int modifier);
+    [LibraryImport(Lib)] public static partial int FORM_SelectAllText(nint form, nint page);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf16)]
+    public static partial void FORM_ReplaceSelection(nint form, nint page, string text);
+    [LibraryImport(Lib)] public static partial uint FORM_GetFocusedText(nint form, nint page, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial int FORM_SetIndexSelected(nint form, nint page, int index, int selected);
+    [LibraryImport(Lib)] public static partial int FORM_ForceToKillFocus(nint form);
+    [LibraryImport(Lib)] public static partial int FORM_GetFocusedAnnot(nint form, int* pageIndex, nint* annot);
+    [LibraryImport(Lib)] public static partial int FORM_SetFocusedAnnot(nint form, nint annot);
+
+    // fpdf_signature.h
+    [LibraryImport(Lib)] public static partial int FPDF_GetSignatureCount(nint document);
+    [LibraryImport(Lib)] public static partial nint FPDF_GetSignatureObject(nint document, int index);
+    [LibraryImport(Lib)] public static partial uint FPDFSignatureObj_GetContents(nint signature, void* buffer, uint bufLen);
+
     // fpdf_flatten.h, fpdf_save.h
     [LibraryImport(Lib)] public static partial int FPDFPage_Flatten(nint page, int flag);
     [LibraryImport(Lib)] public static partial int FPDF_SaveAsCopy(nint document, FPDF_FILEWRITE* fileWrite, uint flags);
@@ -148,6 +187,28 @@ internal static unsafe partial class Pdfium
     [LibraryImport(Lib)] public static partial int FPDFAnnot_SetFlags(nint annot, int flags);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int FPDFAnnot_SetStringValue(nint annot, string key, [MarshalAs(UnmanagedType.LPWStr)] string value);
+
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotCount(nint page);
+    [LibraryImport(Lib)] public static partial nint FPDFPage_GetAnnot(nint page, int index);
+    [LibraryImport(Lib)] public static partial int FPDFPage_GetAnnotIndex(nint page, nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetSubtype(nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetRect(nint annot, FS_RECTF* rect);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFlags(nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFormFieldType(nint form, nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFormFieldFlags(nint form, nint annot);
+    [LibraryImport(Lib)] public static partial uint FPDFAnnot_GetFormFieldName(nint form, nint annot, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial uint FPDFAnnot_GetFormFieldAlternateName(nint form, nint annot, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial uint FPDFAnnot_GetFormFieldValue(nint form, nint annot, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial uint FPDFAnnot_GetFormFieldExportValue(nint form, nint annot, void* buffer, uint bufLen);
+    [LibraryImport(Lib)]
+    public static partial uint FPDFAnnot_GetFormAdditionalActionJavaScript(nint form, nint annot, int trigger, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetOptionCount(nint form, nint annot);
+    [LibraryImport(Lib)] public static partial uint FPDFAnnot_GetOptionLabel(nint form, nint annot, int index, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_IsOptionSelected(nint form, nint annot, int index);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_GetFontSize(nint form, nint annot, float* size);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_IsChecked(nint form, nint annot);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int FPDFAnnot_GetNumberValue(nint annot, string key, float* value);
 
     // fpdf_edit.h
     [LibraryImport(Lib)] public static partial int FPDFPage_GetRotation(nint page);

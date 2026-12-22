@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using PdfX.Core;
 using PdfX.Viewer.Accessibility;
@@ -121,7 +122,7 @@ public sealed partial class PdfViewport
         {
             _readerDocumentGone = false;
             _peer!.RaiseStructureChangedEvent(AutomationStructureChangeType.ChildrenInvalidated, null);
-            if (HasFocus) RaiseForReader(p => Uia.UiaRaiseAutomationEvent(p, UiaId.FocusChanged));
+            TellReaderOfFocus();
         }
 
         // A screen reader that has the view follow it is reading aloud: a word from here would interrupt it.
@@ -165,6 +166,22 @@ public sealed partial class PdfViewport
             RaiseForReader(p => Uia.UiaRaiseStructureChangedEvent(p, UiaId.ChildrenInvalidated, 0, 0));
     }
 
+    private bool _focusEventQueued;
+
+    private void TellReaderOfFocus()
+    {
+        if (_focusEventQueued || !HasFocus || _readerDocument is not { } document) return;
+        // A click on a form field has the focus here only until the field is there, which then speaks for itself.
+        // Said at once, this could be heard after that.
+        _focusEventQueued = true;
+        _ = Task.Delay(100).ContinueWith(_ => _dq.TryEnqueue(() =>
+        {
+            _focusEventQueued = false;
+            // Asked when it is its turn: other events can be before it.
+            RaiseForReader(p => document.OnUi(v => v.HasFocus) ? Uia.UiaRaiseAutomationEvent(p, UiaId.FocusChanged) : 0);
+        }), TaskScheduler.Default);
+    }
+
     private bool _selectionEventQueued;
 
     private void OnSelectionChangedForReader(PdfViewport sender, object? args)
@@ -183,15 +200,20 @@ public sealed partial class PdfViewport
     protected override void OnGotFocus(RoutedEventArgs e)
     {
         base.OnGotFocus(e);
-        // XAML announces its own peer, which knows nothing of the text.
-        RaiseForReader(p => Uia.UiaRaiseAutomationEvent(p, UiaId.FocusChanged));
+        // XAML announces its own peer, which knows nothing of the text. A form field on the page brings this
+        // here as well, and speaks for itself.
+        TellReaderOfFocus();
         TellReaderWhenSettled(); // a tab that has come to the front may have something left to say
     }
 
     // ───────────────────────────── answering ─────────────────────────────
 
     internal bool IsUiThread => _dq.HasThreadAccess;
+    /// <summary>On the pages, not on a form field that lies on one.</summary>
     internal bool HasFocus => FocusState != FocusState.Unfocused;
+
+    /// <summary>The form field being filled in, which comes after the document. Null if there is none.</summary>
+    internal AutomationPeer? ReaderForm => _editor is null ? null : FrameworkElementAutomationPeer.CreatePeerForElement(_formLayer);
 
     /// <summary>Has the UI thread answer a question that takes no time, and waits for that.</summary>
     internal T OnUi<T>(Func<PdfViewport, T> ask)
@@ -283,14 +305,17 @@ public sealed partial class PdfViewport
         return HitPage(ViewportToContent(root.Content.TransformToVisual(this).TransformPoint(local)), clampToPage: true);
     }
 
-    /// <summary>The element at a point in physical pixels from the corner of the window's content.</summary>
-    internal UiaElement? ReaderElementAt(Point client)
+    /// <summary>The element at a point in physical pixels from the corner of the window's content: a provider, or the peer of a control.</summary>
+    internal object? ReaderElementAt(Point client)
     {
         if (ReaderDocument is not { } document) return null;
         if (!IsReady || XamlRoot is not { } root) return document;
         var local = new Point(client.X / root.RasterizationScale, client.Y / root.RasterizationScale);
-        return HitPage(ViewportToContent(root.Content.TransformToVisual(this).TransformPoint(local)), clampToPage: false) is { } hit
-            ? document.At(hit.Page, hit.Point) : document;
+        if (HitPage(ViewportToContent(root.Content.TransformToVisual(this).TransformPoint(local)), clampToPage: false) is not { } hit) return document;
+        // The control of a check box lets clicks through to the page, and so this question too.
+        if (_editor is { } editor && editor.Field.PageIndex == hit.Page && editor.Field.Bounds.Contains(hit.Point))
+            return FrameworkElementAutomationPeer.CreatePeerForElement(editor.Input);
+        return document.At(hit.Page, hit.Point);
     }
 
     internal ((TextPos Start, TextPos End)? Selection, TextPos? Caret) ReaderSelection() =>
@@ -377,9 +402,12 @@ internal sealed partial class PdfViewportAutomationPeer(PdfViewport owner) : Fra
 {
     private readonly PdfViewport _owner = owner;
 
-    protected override object NavigateCore(AutomationNavigationDirection direction) =>
-        direction is AutomationNavigationDirection.FirstChild or AutomationNavigationDirection.LastChild
-            ? _owner.ReaderDocument! : base.NavigateCore(direction);
+    protected override object NavigateCore(AutomationNavigationDirection direction) => direction switch
+    {
+        AutomationNavigationDirection.FirstChild => _owner.ReaderDocument!,
+        AutomationNavigationDirection.LastChild => (object?)_owner.ReaderForm ?? _owner.ReaderDocument!,
+        _ => base.NavigateCore(direction),
+    };
 
     protected override object GetFocusedElementCore() => _owner.HasFocus && _owner.ReaderDocument is { } document ? document : base.GetFocusedElementCore();
     protected override object GetElementFromPointCore(Point point) => _owner.ReaderElementAt(point) ?? base.GetElementFromPointCore(point);
@@ -392,4 +420,49 @@ internal sealed partial class PdfViewportAutomationPeer(PdfViewport owner) : Fra
     // XAML announces the focus on this, the viewport that it is on the document.
     protected override bool HasKeyboardFocusCore() => _owner.ReaderDocument is null && base.HasKeyboardFocusCore();
     protected override bool IsKeyboardFocusableCore() => _owner.ReaderDocument is null && base.IsKeyboardFocusableCore();
+}
+
+// What is at a point: XAML goes from the peer around what is hit up to the root by the parents, then down
+// again by the children, and asks the last peer that both ways have. The pages want that to be the viewport's,
+// which knows what is drawn there, so their parent is one that does not list them. A form field wants to be
+// found itself: nothing around it may name another parent than XAML would.
+
+/// <summary>Has the drawn pages, and nothing else.</summary>
+internal sealed partial class PageLayer(PdfViewport owner) : Grid
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this, owner);
+
+    private sealed partial class Peer(PageLayer layer, PdfViewport owner) : FrameworkElementAutomationPeer(layer)
+    {
+        protected override object NavigateCore(AutomationNavigationDirection direction) =>
+            direction == AutomationNavigationDirection.Parent ? CreatePeerForElement(owner) : base.NavigateCore(direction);
+
+        protected override string GetClassNameCore() => nameof(PageLayer);
+        protected override bool IsControlElementCore() => false;
+        protected override bool IsContentElementCore() => false;
+    }
+}
+
+/// <summary>Has the control of the form field being filled in. For screen readers it comes after the document.</summary>
+internal sealed partial class FormLayer(PdfViewport owner) : Canvas
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this, owner);
+
+    private sealed partial class Peer(FormLayer layer, PdfViewport owner) : FrameworkElementAutomationPeer(layer)
+    {
+        protected override object NavigateCore(AutomationNavigationDirection direction) => direction switch
+        {
+            AutomationNavigationDirection.PreviousSibling => owner.ReaderDocument!,
+            AutomationNavigationDirection.NextSibling => null!,
+            _ => base.NavigateCore(direction),
+        };
+
+        // The frame around the control, where the field is larger than that.
+        protected override object GetElementFromPointCore(Point point) => owner.ReaderElementAt(point) ?? base.GetElementFromPointCore(point);
+
+        protected override string GetClassNameCore() => nameof(FormLayer);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Pane;
+        protected override bool IsControlElementCore() => false;
+        protected override bool IsContentElementCore() => false;
+    }
 }

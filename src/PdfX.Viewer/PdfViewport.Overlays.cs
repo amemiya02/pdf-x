@@ -156,6 +156,8 @@ public sealed partial class PdfViewport
 
     private void DrawPageOverlays(CanvasDrawingSession ds, int p, double z)
     {
+        DrawFormFields(ds, p);
+
         // User highlights.
         if (_highlightsByPage.TryGetValue(p, out var hl))
         {

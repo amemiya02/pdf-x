@@ -53,6 +53,7 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
 
     private CancellationTokenSource? _cts;
     private bool _requested;
+    private double _rasterScale = 1;
 
     public int PageIndex { get; } = pageIndex;
     [ObservableProperty] public partial string Label { get; set; } = tab.LabelOf(pageIndex);
@@ -80,6 +81,7 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
     {
         if (_requested) return;
         _requested = true;
+        _rasterScale = rasterScale;
         var cts = _cts = new CancellationTokenSource();
         try
         {
@@ -92,6 +94,15 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
         {
             if (ReferenceEquals(_cts, cts)) _requested = false; // stays blank, may retry when re-realized
         }
+    }
+
+    /// <summary>The page looks different now. The old picture stays until the new one is there.</summary>
+    public void Refresh()
+    {
+        if (!_requested) return;
+        _cts?.Cancel();
+        _requested = false;
+        Realize(_rasterScale);
     }
 
     public void Recycle()

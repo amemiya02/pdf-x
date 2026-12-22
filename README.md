@@ -39,7 +39,7 @@ with your tabs, a sidebar, and the document. No toolbar, no status bar.
 - **Picks up where you left off.** Tabs, positions and zoom come back on the next launch.
 - **LaTeX-friendly.** Documents reload in place when you rebuild them, with SyncTeX in both
   directions.
-- **The rest of the job.** Printing, presenting, rotating, filled-in forms and printed page numbers.
+- **The rest of the job.** Filling in forms, printing, presenting, rotating and printed page numbers.
 - **Updates itself** with one click, verified against the checksum GitHub publishes.
 - **English and 简体中文**, following Windows by default.
 
@@ -77,6 +77,7 @@ pdf-x.exe paper.pdf --page 12
 | `Ctrl+H` | Highlight the selection |
 | `Ctrl+P` | Print |
 | `Ctrl+S` | Save a copy |
+| `Tab` / `Shift+Tab` | Next / previous form field |
 | `Ctrl+\` | Split view |
 | `Ctrl+0` / `Ctrl+2` | Fit page / fit width |
 | `Alt+←` / `Alt+→` | Back / forward |

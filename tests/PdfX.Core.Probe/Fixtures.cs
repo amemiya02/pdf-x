@@ -5,7 +5,7 @@ using System.Text;
 namespace PdfX.Core.Probe;
 
 /// <summary>Writes small, hand-assembled PDF files with exactly the features the probe checks.</summary>
-internal static class Fixtures
+internal static partial class Fixtures
 {
     public const string UserPassword = "user";
 

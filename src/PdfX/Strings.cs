@@ -11,7 +11,7 @@ namespace PdfX;
 /// </summary>
 public static class Strings
 {
-    private static bool IsChinese = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsChinese = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Culture for dates and numbers shown in the interface.</summary>
     public static CultureInfo Culture { get; private set; } = CultureInfo.CurrentCulture;
@@ -203,6 +203,26 @@ public static class Strings
         : count == 1 ? "Reloaded. One highlighted passage is no longer in the document"
                      : $"Reloaded. {count} highlighted passages are no longer in the document";
 
+    // Forms
+    public static string OfForm(PdfX.Viewer.FormNotice notice) => notice switch
+    {
+        PdfX.Viewer.FormNotice.XfaCannotBeFilledIn => T("This is an XFA form. pdf-x can show it, but not fill it in.", "这是 XFA 表单，pdf-x 可以显示，但无法填写。"),
+        PdfX.Viewer.FormNotice.SignedCannotBeFilledIn => T("This form is signed. Filling it in would break the signature.", "此表单已签名，填写会使签名失效。"),
+        PdfX.Viewer.FormNotice.RestrictedCannotBeFilledIn => T("The author of this document does not allow filling in the form", "此文档的作者不允许填写表单"),
+        _ => T("This form works out some fields with scripts, which pdf-x does not run. Please fill them in yourself.", "此表单的部分内容由脚本计算，pdf-x 不会运行脚本，请自行填写。"),
+    };
+    public static string UnsavedEntriesTitle => T("Save what you filled in?", "是否保存填写的内容？");
+    public static string UnsavedEntriesFormat => T(
+        "Your entries in “{0}” will be lost unless you save a copy. The original file is not changed.",
+        "如果不保存副本，在“{0}”中填写的内容将会丢失。原文件不会被更改。");
+    public static string DontSave => T("Don’t save", "不保存");
+    public static string ReloadEntriesTitle => T("The file has changed", "文件已更改");
+    public static string ReloadEntriesFormat => T(
+        "Another program has changed “{0}”. Reloading it discards what you filled in.",
+        "“{0}”已被其他程序更改。重新加载会丢弃你填写的内容。");
+    public static string Reload => T("Reload", "重新加载");
+    public static string KeepEntries => T("Keep what I filled in", "保留填写的内容");
+
     // Print
     public static string PrintTitleFormat => T("Print {0}", "打印 {0}");
     public static string PrintAction => T("Print", "打印");
@@ -231,6 +251,7 @@ public static class Strings
     public static string PrintingFormat => T("Printing page {0} of {1}", "正在打印第 {0} 页，共 {1} 页");
     public static string PrintedFormat => T("{0} was sent to {1}", "{0} 已发送到 {1}");
     public static string PrintFailed => T("The printer did not accept the document", "打印机未接受此文档");
+    public static string StoppedByReload => T("The document was reloaded without your entries. Nothing was saved or printed.", "文档已重新加载，填写的内容未保留。未保存或打印任何内容。");
     public static string PrintCancelled => T("Printing cancelled", "已取消打印");
     public static string PrintedSuffix => T(" - printed", " - 打印");
     public static string PrinterFile => T("Printer file", "打印机文件");
@@ -371,6 +392,7 @@ public static class Strings
     public static string GoToPage => T("Go to page…", "跳转到页码…");
     public static string Back => T("Back", "返回");
     public static string Forward => T("Forward", "前进");
+    public static string NextField => T("Next form field (with Shift: previous)", "下一个表单域（加 Shift：上一个）");
     public static string NextDocument => T("Next document", "下一个文档");
     public static string InverseSearch => T("Jump to LaTeX source (SyncTeX)", "跳转到 LaTeX 源码（SyncTeX）");
     public static string DoubleClick => T("Ctrl+Double-click", "Ctrl+双击");

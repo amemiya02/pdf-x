@@ -19,7 +19,7 @@ public sealed partial class MainWindow
     private AppCommand[] Commands => _commands ??=
     [
         new("file.open", Strings.Open, "", "Ctrl+O", ["open", "file", "打开", "文件"], () => ViewModel.OpenFileCommand.Execute(null), NeedsDocument: false),
-        new("tab.close", Strings.CloseTab, "", "Ctrl+W", ["close", "tab", "关闭"], () => ViewModel.CloseTab(ViewModel.ActiveTab)),
+        new("tab.close", Strings.CloseTab, "", "Ctrl+W", ["close", "tab", "关闭"], () => _ = CloseTabAsync(ViewModel.ActiveTab)),
         new("tab.reopen", Strings.ReopenClosedTab, "\uE7A7", "Ctrl+Shift+T", ["reopen", "undo", "closed", "tab", "恢复", "重新打开"], () => _ = ViewModel.ReopenClosedTabAsync(), NeedsDocument: false),
         new("print", Strings.Print, "\uE749", "Ctrl+P", ["print", "printer", "paper", "打印"], () => _ = PrintAsync()),
         new("save.copy", Strings.SaveCopy, "\uE792", "Ctrl+S", ["save", "copy", "export", "annotations", "保存", "副本", "另存为"], () => _ = SaveCopyAsync()),
@@ -243,6 +243,7 @@ public sealed partial class MainWindow
         foreach (var c in Commands) if (c.Shortcut.Length > 0) Row(c.Shortcut, c.Title);
         Row("Ctrl+K", Strings.CommandPalette);
         Row("Ctrl+Tab", Strings.NextDocument);
+        Row("Tab", Strings.NextField);
         Row(Strings.DoubleClick, Strings.InverseSearch);
         if (Services.Settings.Current.VimKeys)
             foreach (var (keys, description) in Strings.VimCheatSheet) Row(keys, description);

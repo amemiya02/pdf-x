@@ -280,6 +280,18 @@ internal sealed unsafe partial class XamlFragment : IDisposable
         finally { Marshal.Release(fragment); }
     }
 
+    /// <summary>The way to a peer that no client has come to yet: asked for as a child, XAML makes what represents it.</summary>
+    public nint LastChild()
+    {
+        nint fragment = Resolve(), child;
+        try
+        {
+            Marshal.ThrowExceptionForHR(((delegate* unmanaged[MemberFunction]<nint, int, nint*, int>)(*(void***)fragment)[3])(fragment, UiaId.LastChild, &child));
+            return child;
+        }
+        finally { Marshal.Release(fragment); }
+    }
+
     public void Dispose()
     {
         lock (_gate)

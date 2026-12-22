@@ -22,9 +22,9 @@ public sealed partial class MainWindow
         // The pages are produced by this process: closing now would cut the job short.
         AppWindow.Closing += (sender, e) =>
         {
-            if (_job is null) return;
+            if (_job is null && !ViewModel.Tabs.Any(t => t.HasUnsavedEntries)) return;
             e.Cancel = true;
-            _ = AskToCloseLaterAsync();
+            _ = _job is null ? CloseAsync() : AskToCloseLaterAsync();
         };
     }
 
@@ -51,7 +51,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void CloseWhenIdle()
     {
-        if (_job is null) { Close(); return; }
+        if (_job is null) { _ = CloseAsync(); return; }
         _closeAfterJob = true;
         JobHint.Visibility = Visibility.Visible;
     }
@@ -63,22 +63,27 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Runs one printout or copy from its first question to its end. A second one has to wait.</summary>
-    private async Task OutputAsync(Func<DocumentTab, Task> run)
+    private async Task OutputAsync(DocumentTab? tab, Func<DocumentTab, Task> run)
     {
-        if (ViewModel.ActiveTab is not { } tab) return;
+        if (tab is null) return;
         if (_outputBusy)
         {
             if (_job is not null) Notify(Strings.JobRunning);
             return;
         }
         _outputBusy = true;
-        try { await run(tab); }
+        try
+        {
+            await tab.CommitEntriesAsync(); // with what is being typed right now
+            await run(tab);
+        }
         catch (Exception ex) { App.Log(ex); }
         finally { _outputBusy = false; }
     }
 
-    private Task PrintAsync() => OutputAsync(PrintAsync);
-    private Task SaveCopyAsync() => OutputAsync(SaveCopyAsync);
+    private Task PrintAsync() => OutputAsync(ViewModel.ActiveTab, PrintCoreAsync);
+    private Task SaveCopyAsync() => SaveCopyAsync(ViewModel.ActiveTab);
+    private Task SaveCopyAsync(DocumentTab? tab) => OutputAsync(tab, SaveCopyCoreAsync);
 
     /// <summary>Shows the progress card while <paramref name="work"/> runs. False when it was cancelled or failed.</summary>
     private async Task<bool> RunJobAsync(string text, string failure, Func<CancellationToken, Task> work, string? cancelled = null)
@@ -114,7 +119,7 @@ public sealed partial class MainWindow
             // Something went wrong or was stopped: stay, so that the message is seen.
             if (_closeAfterJob)
             {
-                if (_jobSucceeded) DispatcherQueue.TryEnqueue(Close);
+                if (_jobSucceeded) DispatcherQueue.TryEnqueue(() => _ = CloseAsync());
                 else CancelClose();
             }
         }
@@ -128,7 +133,7 @@ public sealed partial class MainWindow
 
     // ───────────────────────── printing ─────────────────────────
 
-    private async Task PrintAsync(DocumentTab tab)
+    private async Task PrintCoreAsync(DocumentTab tab)
     {
         string[] printers;
         string? preferred;
@@ -326,7 +331,7 @@ public sealed partial class MainWindow
 
     // ───────────────────────── saving a copy ─────────────────────────
 
-    private async Task SaveCopyAsync(DocumentTab tab)
+    private async Task SaveCopyCoreAsync(DocumentTab tab)
     {
         if (!tab.NotesReady()) return; // or the copy would silently go without them
         bool withHighlights = Annotations(tab).Count > 0;
@@ -368,14 +373,21 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// Runs work that reads the document's file again. If that has been rewritten since it was opened,
-    /// the tab is reloaded first, so that what leaves the app is what is on screen.
+    /// the tab is reloaded first, so that what leaves the app is what is on screen. A form loses what was
+    /// filled in by that; then there is nothing left to go on with.
     /// </summary>
-    private static async Task FromCurrentFileAsync(DocumentTab tab, Func<Task> work, CancellationToken ct)
+    private async Task FromCurrentFileAsync(DocumentTab tab, Func<Task> work, CancellationToken ct)
     {
         try { await work(); }
         catch (PdfFileChangedException)
         {
+            bool filledIn = tab.Document.IsFilledIn;
             if (!await tab.MatchFileAsync().WaitAsync(ct)) throw;
+            if (filledIn)
+            {
+                Notify(Strings.StoppedByReload);
+                throw new OperationCanceledException();
+            }
             await work();
         }
     }

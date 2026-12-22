@@ -134,6 +134,7 @@ public sealed partial class MainWindow : Window, IShellHost
         Toast.Visibility = Visibility.Visible;
         Announce(ToastText);
         _toastTimer.Stop();
+        _toastTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(message.Length * (Strings.IsChinese ? 0.12 : 0.05), 2.2, 7)); // long enough to read
         _toastTimer.Start();
     }
 
@@ -352,19 +353,19 @@ public sealed partial class MainWindow : Window, IShellHost
     {
         if (TabOf(sender) is { } tab && e.GetCurrentPoint(null).Properties.IsMiddleButtonPressed)
         {
-            ViewModel.CloseTab(tab);
+            _ = CloseTabAsync(tab);
             e.Handled = true;
         }
     }
 
-    private void TabClose_Click(object sender, RoutedEventArgs e) => ViewModel.CloseTab(TabOf(sender));
+    private void TabClose_Click(object sender, RoutedEventArgs e) => _ = CloseTabAsync(TabOf(sender));
 
     private void Tab_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
         if (ContextItem.Find<DocumentTab>(args) is not { } tab) return;
         var menu = new MenuFlyout();
-        AddItem(menu.Items, Strings.CloseTab, () => ViewModel.CloseTab(tab), "Ctrl+W");
-        AddItem(menu.Items, Strings.CloseOtherTabs, () => ViewModel.CloseOtherTabs(tab)).IsEnabled = ViewModel.Tabs.Count > 1;
+        AddItem(menu.Items, Strings.CloseTab, () => _ = CloseTabAsync(tab), "Ctrl+W");
+        AddItem(menu.Items, Strings.CloseOtherTabs, () => _ = CloseOtherTabsAsync(tab)).IsEnabled = ViewModel.Tabs.Count > 1;
         AddItem(menu.Items, Strings.ReopenClosedTab, () => _ = ViewModel.ReopenClosedTabAsync(), "Ctrl+Shift+T").IsEnabled = ViewModel.HasClosedTabs;
         menu.Items.Add(new MenuFlyoutSeparator());
         AddItem(menu.Items, Strings.ShowInExplorer, () => RevealInExplorer(tab.FilePath));
@@ -423,6 +424,7 @@ public sealed partial class MainWindow : Window, IShellHost
         _vim.Reset();
         QueueSessionSave();
         active?.CheckFile();
+        active?.CheckForm();
         // Focus after layout so keyboard navigation works immediately in the new tab.
         DispatcherQueue.TryEnqueue(() => ActiveView?.FocusViewport());
     }

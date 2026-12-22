@@ -48,6 +48,7 @@ public sealed partial class HostWindow
         await Step("reader: another document", () => CheckReaderReplacedAsync(path));
         await Step("reader: late references", () => CheckReaderLateReferencesAsync(path));
         await Step("reader: closed views", () => CheckReaderClosedAsync(path));
+        await Step("reader: form fields", () => WithFormAsync(path, "blank-form.pdf", CheckReaderFormAsync));
         await Step("reader: long document", () => CheckReaderLongAsync(path));
     }
 
@@ -391,7 +392,8 @@ public sealed partial class HostWindow
         await Task.Delay(100);
         _viewport.ExternalLinkRequested -= Opened;
 
-        // What is at a point, asked as XAML does: Windows itself finds nothing in a window beyond the screen.
+        // What is at a point, asked as a client does and then as XAML does, for the first time on a page.
+        await AsReaderAsync((reader, _, document) => CheckAt(reader, linkBox, "Example Org homepage", "the link"));
         var corner = default(Pixel);
         ClientToScreen(Handle, ref corner);
         var middle = new Windows.Foundation.Point(linkBox.X + linkBox.Width / 2 - corner.X, linkBox.Y + linkBox.Height / 2 - corner.Y);
@@ -557,10 +559,84 @@ public sealed partial class HostWindow
         await Task.Delay(400);
         listener.Heard.Clear();
         _viewport.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
-        await Task.Delay(400);
+        await HearFocusAsync(listener, "the focus", "Probe Fixture");
         ((Microsoft.UI.Xaml.Controls.Grid)Content).Children.Remove(other);
+    }
+
+    /// <summary>One thing, and nothing else, is to be announced as having the focus.</summary>
+    private async Task HearFocusAsync(Listener listener, string what, string expected)
+    {
         // WinUI first has its window say so, whichever control it is.
-        Check(listener.Heard.Where(h => h.StartsWith("focus") && !h.EndsWith("InputSiteWindowClass")).ToArray() is ["focus on Probe Fixture"], $"the focus: heard \"{string.Join("\", \"", listener.Heard)}\"");
+        string[] Heard() => [.. listener.Heard.Where(h => h.StartsWith("focus") && !h.EndsWith("InputSiteWindowClass"))];
+        // It hears every program, so what comes from here can take a while.
+        for (var sw = Stopwatch.StartNew(); !Heard().Contains("focus on " + expected) && sw.ElapsedMilliseconds < 5000; ) await Task.Delay(20);
+        await Task.Delay(500); // for what should not come after it
+        var heard = Heard();
+        Check(heard.Length > 0 && heard.All(h => h == "focus on " + expected), $"{what}: heard \"{string.Join("\", \"", heard)}\"");
+    }
+
+    /// <summary>What Windows finds in the middle of a place on the screen.</summary>
+    private void CheckAt(UiaReader reader, Rect place, string name, string what)
+    {
+        var middle = new UiaPixel((int)(place.X + place.Width / 2), (int)(place.Y + place.Height / 2));
+        var at = reader.Automation.ElementFromPoint(middle);
+        // Asking for the first time has the links of a page read.
+        for (var sw = Stopwatch.StartNew(); at.GetCurrentName() != name && sw.ElapsedMilliseconds < 3000; Thread.Sleep(50)) at = reader.Automation.ElementFromPoint(middle);
+        Check(at.GetCurrentName() == name, $"{what} is found at its place: {UiaReader.Describe(at)}");
+    }
+
+    /// <summary>The field being filled in is a control on the page. It has the focus then, not the document.</summary>
+    private async Task CheckReaderFormAsync()
+    {
+        await Settle(300);
+        _viewport.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+        using var listener = new Listener(Handle);
+        await listener.Listening;
+        await listener.DoAsync("document");
+        await listener.DoAsync("focus");
+        async Task FocusAsync(string what, string expected, Func<Task> act)
+        {
+            await Task.Delay(400);
+            listener.Heard.Clear();
+            await act();
+            await HearFocusAsync(listener, what, expected);
+        }
+
+        Check(await AsReaderAsync((reader, _, document) => reader.Automation.GetRawViewWalker().GetNextSiblingElement(document) is null), "without a field in use there is only the document");
+
+        await FocusAsync("a field", "Full name", async () => Check(await ClickAsync("name"), "the field is being filled in"));
+
+        var box = OnScreen(0, (await FieldAsync("name")).Bounds);
+        await AsReaderAsync((reader, _, document) =>
+        {
+            const int Edit = 50004;
+            Check(!document.GetCurrentHasKeyboardFocus(), "the document does not have the focus");
+            var field = reader.Find(reader.Window, Edit);
+            Check(field?.GetCurrentName() == "Full name", $"the field is in the tree: {(field is null ? "no" : UiaReader.Describe(field))}");
+            CheckAt(reader, box, "Full name", "the field");
+            if (field is null) return;
+
+            // Every way through the tree has to come by the same elements.
+            bool Same(IUIAutomationElement? a, IUIAutomationElement? b) => a is not null && b is not null && reader.Automation.CompareElements(a, b);
+            var raw = reader.Automation.GetRawViewWalker();
+            var pane = raw.GetParentElement(document)!;
+            var layer = raw.GetNextSiblingElement(document);
+            Check(layer is not null && Same(raw.GetFirstChildElement(pane), document) && Same(raw.GetLastChildElement(pane), layer), "the pane has the document and the field's layer");
+            Check(layer is not null && raw.GetNextSiblingElement(layer) is null && Same(raw.GetPreviousSiblingElement(layer), document), "which know each other");
+            Check(layer is not null && Same(raw.GetFirstChildElement(layer), field) && Same(raw.GetParentElement(field), layer), "and the field is in the layer");
+            var controls = reader.Automation.GetControlViewWalker();
+            Check(Same(controls.GetNextSiblingElement(document), field) && Same(controls.GetPreviousSiblingElement(field), document) && Same(controls.GetParentElement(field), controls.GetParentElement(document)),
+                "among the controls it comes right after the document");
+        });
+
+        Check(await ClickAsync("agree"), "a check box is in use");
+        box = OnScreen(0, (await FieldAsync("agree")).Bounds);
+        await AsReaderAsync((reader, _, _) => CheckAt(reader, box, "agree", "the check box"));
+        await ClickAsync("name");
+
+        await FocusAsync("the next field", "notes", async () => { Press(Windows.System.VirtualKey.Tab); await OnFieldAsync("notes"); });
+        await FocusAsync("back to reading", "blank-form.pdf", async () => { Press(Windows.System.VirtualKey.Escape); await UntilAsync(() => !_viewport.IsFillingIn); });
+        Check(await AsReaderAsync((reader, _, document) => reader.Automation.GetRawViewWalker().GetNextSiblingElement(document) is null), "and the document is the only one again");
     }
 
     private async Task CheckReaderScannedAsync(string path)

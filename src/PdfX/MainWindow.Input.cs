@@ -57,7 +57,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>True when keystrokes should drive the document rather than a control.</summary>
-    private bool IsReading => ViewModel.ActiveTab is not null && !Palette.IsOpen && !IsTextInputFocused && !HasOpenPopup;
+    private bool IsReading => ViewModel.ActiveTab is not null && !Palette.IsOpen && !IsTextInputFocused && !HasOpenPopup
+        && Viewport is not { IsFillingIn: true };
 
     private void Root_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -90,7 +91,7 @@ public sealed partial class MainWindow
             (false, false, VirtualKey.Escape) => HandleEscape(),
 
             (true, false, VirtualKey.O) => Do(() => ViewModel.OpenFileCommand.Execute(null)),
-            (true, false, VirtualKey.W) => tab is not null && Do(() => ViewModel.CloseTab(tab)),
+            (true, false, VirtualKey.W) => tab is not null && Do(() => _ = CloseTabAsync(tab)),
             (true, false, VirtualKey.T) when shift => Do(() => _ = ViewModel.ReopenClosedTabAsync()),
             (true, false, VirtualKey.P) => tab is not null && Do(() => _ = PrintAsync()),
             (true, false, VirtualKey.S) => tab is not null && Do(() => _ = SaveCopyAsync()),
@@ -145,6 +146,7 @@ public sealed partial class MainWindow
     {
         var view = ActiveView;
         var viewport = Viewport;
+        if (viewport is { IsFillingIn: true }) return false; // the form field has a use for it
         if (viewport is { IsShowingLinkHints: true }) { viewport.CancelLinkHints(); return true; }
         if (_vim.HasPending) { _vim.Reset(); return true; }
         if (ViewModel.ActiveTab is { IsFindOpen: true }) { view?.CloseFind(); return true; }

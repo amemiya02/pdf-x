@@ -24,6 +24,8 @@ public sealed partial class PdfViewport
         public IReadOnlyList<PageLink>? Links;
         public IReadOnlyList<ReferenceTarget>? Refs;
         public bool LinksRequested;
+        public IReadOnlyList<FormField>? Fields;
+        public bool FieldsRequested;
         public List<Action<PageText>>? TextWaiters;
     }
 
@@ -40,6 +42,7 @@ public sealed partial class PdfViewport
     {
         var info = GetInfo(page);
         EnsureText(page, info);
+        EnsureFields(page, info);
         if (!info.LinksRequested && _doc != null)
         {
             info.LinksRequested = true;
@@ -494,6 +497,7 @@ public sealed partial class PdfViewport
             e.Handled = true;
             return;
         }
+        if (BeginFieldPress(content, e)) return;
         long now = Stopwatch.GetTimestamp();
         var vpPoint = e.GetCurrentPoint(this).Position;
         if (now - _lastClickTicks <= DoubleClickTicks && Math.Abs(vpPoint.X - _lastClickPoint.X) <= 4 && Math.Abs(vpPoint.Y - _lastClickPoint.Y) <= 4)
@@ -584,6 +588,7 @@ public sealed partial class PdfViewport
         if (_closed) return;
         var content = e.GetCurrentPoint(_canvas).Position;
         bool isMouse = e.Pointer.PointerDeviceType == PointerDeviceType.Mouse;
+        if (_pressField is not null) return;
 
         if (_pressPending)
         {
@@ -618,7 +623,8 @@ public sealed partial class PdfViewport
         if (!isMouse) return;
         var link = HitLink(content);
         UpdateHover(link);
-        if (link != null) SetCursor(InputSystemCursorShape.Hand);
+        if (HitField(content) is { } field) SetCursor(CursorFor(field));
+        else if (link != null) SetCursor(InputSystemCursorShape.Hand);
         else if (!_presenting && IsOverText(content)) SetCursor(InputSystemCursorShape.IBeam);
         else SetCursor(InputSystemCursorShape.Arrow);
     }
@@ -653,7 +659,7 @@ public sealed partial class PdfViewport
 
     private void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (_closed) return;
+        if (_closed || EndFieldPress(e)) return;
         if (_pressPending)
         {
             _pressPending = false;
@@ -692,6 +698,7 @@ public sealed partial class PdfViewport
         _capturedPointer = null;
         _pressPending = false;
         _pressLink = null;
+        _pressField = null;
         if (_selDragging) FinishDrag();
     }
 
@@ -739,7 +746,12 @@ public sealed partial class PdfViewport
     private void OnCanvasTapped(object sender, TappedRoutedEventArgs e)
     {
         if (_closed || e.PointerDeviceType == PointerDeviceType.Mouse) return;
-        if (HitLink(e.GetPosition(_canvas)) is { } link)
+        if (HitField(e.GetPosition(_canvas)) is { } field)
+        {
+            e.Handled = true;
+            ClickField(field, e.GetPosition(_canvas));
+        }
+        else if (HitLink(e.GetPosition(_canvas)) is { } link)
         {
             e.Handled = true;
             ActivateLink(link);
@@ -875,7 +887,8 @@ public sealed partial class PdfViewport
     protected override void OnKeyDown(KeyRoutedEventArgs e)
     {
         if (_closed) { base.OnKeyDown(e); return; }
-        if (HandleKey(e.Key, IsDown(VirtualKey.Control), IsDown(VirtualKey.Shift), IsDown(VirtualKey.Menu))) e.Handled = true;
+        bool ctrl = IsDown(VirtualKey.Control), shift = IsDown(VirtualKey.Shift), alt = IsDown(VirtualKey.Menu);
+        if (IsFillingIn ? HandleFormKey(e.Key, ctrl, shift, alt) : HandleKey(e.Key, ctrl, shift, alt)) e.Handled = true;
         else base.OnKeyDown(e);
     }
 
@@ -916,6 +929,7 @@ public sealed partial class PdfViewport
                 case VirtualKey.End: ScrollToEnd(); break;
                 case VirtualKey.Right: if (!TryScrollHorizontally(1)) NextPage(); break;
                 case VirtualKey.Left: if (!TryScrollHorizontally(-1)) PreviousPage(); break;
+                case VirtualKey.Tab: handled = EnterForm(shift ? -1 : 1); break;
                 case VirtualKey.Escape:
                     if (HasSelection) ClearSelection(); else handled = false;
                     break;
@@ -939,7 +953,7 @@ public sealed partial class PdfViewport
         return true;
     }
 
-    private static bool IsDown(VirtualKey key)
+    internal static bool IsDown(VirtualKey key)
         => (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
     // ───────────────────────────── link hints ─────────────────────────────

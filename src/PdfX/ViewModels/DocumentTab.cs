@@ -33,6 +33,7 @@ public sealed partial class DocumentTab : ObservableObject
     {
         Shell = shell;
         Document = document;
+        document.FormChanged += OnFormChanged;
         FilePath = document.FilePath;
         Title = Path.GetFileNameWithoutExtension(document.FileName);
         BuildThumbnails();
@@ -171,7 +172,7 @@ public sealed partial class DocumentTab : ObservableObject
             {
                 Secondary = null;
                 Active = Primary;
-                old.Close();
+                _lateEntries = Task.WhenAll(_lateEntries, CloseAsync(old));
                 ApplySettings(Services.Settings.Current); // hand the ruler back to the remaining pane
             }
         }
@@ -581,7 +582,62 @@ public sealed partial class DocumentTab : ObservableObject
         viewport.SetSearchHits(_hits, ActiveHitIndex);
     }
 
+    // ───────────────────────── forms ─────────────────────────
+
+    private Task _lateEntries = Task.CompletedTask; // of a pane that has been closed
+
+    private static async Task CloseAsync(PdfViewport pane)
+    {
+        await pane.CommitFormEntryAsync(); // what was being typed there
+        pane.Close();
+    }
+
+    private int _givenUp = -1;                      // the number of entries when the reader agreed to lose them
+
+    private bool HasPendingEntries => !_lateEntries.IsCompleted || Viewports().Any(v => v.HasPendingFormEntry);
+
+    /// <summary>Something was filled in that no saved copy has, be it only half a word in the field being typed in.</summary>
+    public bool HasUnsavedEntries => Document.HasUnsavedEntries || HasPendingEntries;
+
+    /// <summary>The same, leaving out what the reader has agreed to lose. What they fill in after that counts again.</summary>
+    public bool HasEntriesToLose => HasPendingEntries || Document.HasUnsavedEntries && Document.EntryCount != _givenUp;
+
+    /// <summary>Has the document take what is being typed, so that it is saved and printed too.</summary>
+    public Task CommitEntriesAsync() => Task.WhenAll(Viewports().Select(v => v.CommitFormEntryAsync()).Append(_lateEntries));
+
+    /// <summary>The reader does not want what has been filled in so far.</summary>
+    public async Task GiveUpEntriesAsync()
+    {
+        await CommitEntriesAsync();
+        _givenUp = Document.EntryCount;
+    }
+
+    /// <summary>They are staying after all.</summary>
+    public void KeepEntries() => _givenUp = -1;
+
+    private bool _formChecked;
+
+    /// <summary>Says so, once, when the document is a form that cannot be filled in and does not look it.</summary>
+    public async void CheckForm()
+    {
+        if (_formChecked) return;
+        _formChecked = true;
+        try
+        {
+            if (await Document.GetFormSupportAsync() == FormSupport.Xfa && !_closed) Shell.Notify(Strings.OfForm(FormNotice.XfaCannotBeFilledIn));
+        }
+        catch (Exception) { } // closed meanwhile
+    }
+
+    private void OnFormChanged(IReadOnlyList<FormArea> areas)
+    {
+        foreach (int page in areas.Select(a => a.PageIndex).Distinct())
+            if (page < Thumbnails.Count) Thumbnails[page].Refresh();
+    }
+
     // ───────────────────────── a file that changes ─────────────────────────
+
+    private DateTime? _declined; // the version of the file that was not wanted in place of the entries
 
     private void WatchFile()
     {
@@ -592,7 +648,7 @@ public sealed partial class DocumentTab : ObservableObject
     /// <summary>Reloads if the file on disk is no longer the one on screen. Cheap to call; safe to call often.</summary>
     public void CheckFile()
     {
-        if (!_closed && Services.Settings.Current.ReloadChangedFiles) _ = MatchFileAsync();
+        if (!_closed && Services.Settings.Current.ReloadChangedFiles) _ = MatchAsync();
     }
 
     /// <summary>
@@ -600,6 +656,12 @@ public sealed partial class DocumentTab : ObservableObject
     /// one on screen, because it is incomplete or cannot be opened.
     /// </summary>
     public Task<bool> MatchFileAsync()
+    {
+        _declined = null; // needed now: worth asking again
+        return MatchAsync();
+    }
+
+    private Task<bool> MatchAsync()
     {
         _fileChangedAgain = true; // also tells a check that is under way to look once more
         return _checking is { IsCompleted: false } running ? running : _checking = RunCheckAsync();
@@ -623,9 +685,10 @@ public sealed partial class DocumentTab : ObservableObject
                 }
                 if (complete || attempt >= 6) // a few old PDFs have no end marker at all
                 {
+                    if (!await MayDropEntriesAsync()) return false;
                     try
                     {
-                        await ReloadAsync();
+                        if (!await ReloadAsync()) continue; // something has been filled in meanwhile
                         attempt = 0;
                         if (_fileChangedAgain) continue;
                         return !_closed;
@@ -641,14 +704,28 @@ public sealed partial class DocumentTab : ObservableObject
         {
             App.Log(ex); // the version on screen stays
         }
+        finally { KeepEntries(); }
         return false;
+    }
+
+    /// <summary>A newer version starts without what was filled in: the reader decides, once for each version.</summary>
+    private async Task<bool> MayDropEntriesAsync()
+    {
+        if (!HasEntriesToLose) return true;
+        var version = File.GetLastWriteTimeUtc(FilePath);
+        if (_declined == version) return false;
+        if (await Shell.AskToReloadAsync(this) is not { } reload) return false; // asked when the reader comes back to this tab
+        if (reload) await GiveUpEntriesAsync();
+        else _declined = version;
+        return reload && !_closed;
     }
 
     /// <summary>
     /// Continues with the file as it is now: same place, same zoom, same search, and highlights on
-    /// the passages they belong to. Throws, changing nothing, while the file is not readable.
+    /// the passages they belong to. Throws, changing nothing, while the file is not readable. False, also
+    /// changing nothing, when the reader has filled something in that they have not agreed to lose.
     /// </summary>
-    private async Task ReloadAsync()
+    private async Task<bool> ReloadAsync()
     {
         var old = Document;
         var fresh = await old.ReopenAsync();
@@ -661,12 +738,16 @@ public sealed partial class DocumentTab : ObservableObject
             DocumentNotes? notes = null;
             try { notes = await LoadNotesAsync(fresh, FilePath, replaces: old); }
             catch (Exception ex) { App.Log(ex); } // the new version is still worth showing
-            if (_closed) return;
+            if (_closed) return true;
+            if (HasEntriesToLose) return false;
 
             bool contentChanged = fresh.DocumentId != old.DocumentId;
 
+            old.FormChanged -= OnFormChanged;
+            fresh.FormChanged += OnFormChanged;
             Document = fresh;
             adopted = true;
+            KeepEntries(); // counted in the version before
             CurrentPage = Math.Clamp(CurrentPage, 0, Math.Max(0, PageCount - 1));
             foreach (var v in Viewports()) v.ReplaceDocument(fresh);
             BuildThumbnails();
@@ -682,6 +763,7 @@ public sealed partial class DocumentTab : ObservableObject
                 if (h.IsDetached && before.TryGetValue(h.Id, out var was) && !was.Detached) lost++;
             Reloaded?.Invoke(this, new ReloadResult(contentChanged, lost));
             _ = PlaceLateAsync(before);
+            return true;
         }
         finally
         {
@@ -893,6 +975,7 @@ public sealed partial class DocumentTab : ObservableObject
         if (_closed) return;
         _closed = true;
         Services.Notes.Changed -= OnNotesChanged;
+        Document.FormChanged -= OnFormChanged;
         _watcher?.Dispose();
         RememberPosition();
         _findCts?.Cancel();

@@ -19,6 +19,10 @@ All notable changes to pdf-x are recorded here. The format follows
   the earlier version.
 - **Save a copy** (`Ctrl+S`), with highlights and notes written as standard PDF annotations if you
   like. The original is never touched.
+- **Fill in PDF forms**: text, check boxes, radio buttons, drop-down lists and lists, by mouse or
+  keyboard (`Tab` / `Shift+Tab`) and in any script your input method can write. What you fill in is
+  printed and goes into **Save a copy**; pdf-x asks before closing or reloading a form you have not
+  saved. XFA forms and signed forms can be read but not filled in, and scripts in a form are not run.
 - **Rotate** the pages (`Ctrl+]` / `Ctrl+[`), remembered per document.
 - **Present** (`F5`): one page at a time on a black screen.
 - **Settings** (`Ctrl+,`), including options that had no switch before: smooth scrolling, zoom for
