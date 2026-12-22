@@ -14,96 +14,116 @@ public interface IVersionedDocument
     int SchemaVersion { get; set; }
 }
 
+/// <summary>What <see cref="VersionedJsonFile.Read{T}"/> found.</summary>
+internal enum JsonFileStatus
+{
+    /// <summary>There is no such file.</summary>
+    Missing,
+    /// <summary>Read successfully.</summary>
+    Ok,
+    /// <summary>The file exists but could not be opened (locked, no access), or is unusable and could not be backed up. Not to be overwritten.</summary>
+    Unreadable,
+    /// <summary>Not valid JSON of this kind.</summary>
+    Corrupt,
+    /// <summary>Written by a newer app version.</summary>
+    NewerVersion,
+}
+
 /// <summary>Loads and saves versioned JSON documents through source-generated metadata only.</summary>
 internal static class VersionedJsonFile
 {
     /// <summary>
-    /// Reads <paramref name="path"/>. Missing file → <c>null</c>. Corrupt file → renamed to <c>.bak</c>, <c>null</c>.
-    /// File written by a newer app version → copied to <c>.v{N}.bak</c>, <c>null</c>. Never throws.
+    /// Reads <paramref name="path"/>. Missing file → no value. Corrupt file → renamed to <c>.bak</c>, no value.
+    /// File written by a newer app version → copied to <c>.v{N}.bak</c>, no value. Earlier backups are kept. Never throws.
     /// </summary>
-    public static T? TryLoad<T>(string path, JsonTypeInfo<T> typeInfo, int currentVersion)
+    public static JsonFileStatus Load<T>(string path, JsonTypeInfo<T> typeInfo, int currentVersion, out T? value)
         where T : class, IVersionedDocument
     {
+        var status = Read(path, typeInfo, currentVersion, out value, out int version);
+        bool saved = status switch
+        {
+            JsonFileStatus.Corrupt => Backup(path, ".bak", move: true),
+            JsonFileStatus.NewerVersion => Backup(path, $".v{version}.bak", move: false), // a later save must not lose it
+            _ => true,
+        };
+        return saved ? status : JsonFileStatus.Unreadable;
+    }
+
+    /// <summary>
+    /// Replaces <paramref name="path"/>, whose content is described by <paramref name="known"/>. One that could not be read
+    /// is copied first, for a store that has to go on without it. Throws if that is not possible either.
+    /// </summary>
+    public static void Write(string path, byte[] bytes, ref JsonFileStatus known)
+    {
+        if (known == JsonFileStatus.Unreadable && File.Exists(path) && !Backup(path, ".bak", move: false))
+            throw new IOException($"'{path}' could be neither read nor backed up, so it is not overwritten.");
+        AtomicFile.WriteAllBytes(path, bytes);
+        known = JsonFileStatus.Ok;
+    }
+
+    /// <summary>Reads <paramref name="path"/> without ever touching it. <paramref name="value"/> is null unless the result is Ok.</summary>
+    public static JsonFileStatus Read<T>(string path, JsonTypeInfo<T> typeInfo, int currentVersion, out T? value, out int version)
+        where T : class, IVersionedDocument
+    {
+        value = null;
+        version = 0;
         byte[] bytes;
         try
         {
             if (!File.Exists(path))
-                return null;
+                return JsonFileStatus.Missing;
             bytes = File.ReadAllBytes(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Debug.WriteLine($"pdf-x workspace: cannot read {path}: {ex.Message}");
-            return null;
+            return JsonFileStatus.Unreadable;
         }
-        return Interpret(path, bytes, typeInfo, currentVersion);
-    }
 
-    /// <summary>Async variant of <see cref="TryLoad{T}"/>; also never throws.</summary>
-    public static async Task<T?> TryLoadAsync<T>(string path, JsonTypeInfo<T> typeInfo, int currentVersion)
-        where T : class, IVersionedDocument
-    {
-        byte[] bytes;
+        T? parsed;
         try
         {
-            if (!File.Exists(path))
-                return null;
-            bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            parsed = JsonSerializer.Deserialize(bytes, typeInfo);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            Debug.WriteLine($"pdf-x workspace: cannot read {path}: {ex.Message}");
-            return null;
+            return JsonFileStatus.Corrupt;
         }
-        return Interpret(path, bytes, typeInfo, currentVersion);
-    }
-
-    private static T? Interpret<T>(string path, byte[] bytes, JsonTypeInfo<T> typeInfo, int currentVersion)
-        where T : class, IVersionedDocument
-    {
-        T? value;
-        try
-        {
-            value = JsonSerializer.Deserialize(bytes, typeInfo);
-        }
-        catch (JsonException)
-        {
-            value = null;
-        }
-        catch (NotSupportedException)
-        {
-            value = null;
-        }
-
-        if (value is null || value.SchemaVersion <= 0)
-        {
-            Backup(path, path + ".bak", move: true);
-            return null;
-        }
-        if (value.SchemaVersion > currentVersion)
-        {
-            // Written by a newer pdf-x: keep a copy so a later downgrade-then-save cannot lose it.
-            Backup(path, $"{path}.v{value.SchemaVersion}.bak", move: false);
-            return null;
-        }
-        return value;
+        version = parsed?.SchemaVersion ?? 0;
+        if (version <= 0)
+            return JsonFileStatus.Corrupt;
+        if (version > currentVersion)
+            return JsonFileStatus.NewerVersion;
+        value = parsed;
+        return JsonFileStatus.Ok;
     }
 
     public static byte[] Serialize<T>(T value, JsonTypeInfo<T> typeInfo) =>
         JsonSerializer.SerializeToUtf8Bytes(value, typeInfo);
 
-    private static void Backup(string path, string backupPath, bool move)
+    /// <summary>Keeps the file under a name that is not taken yet, unless that content has been kept before.</summary>
+    private static bool Backup(string path, string suffix, bool move)
     {
         try
         {
-            if (move)
-                File.Move(path, backupPath, overwrite: true);
-            else
-                File.Copy(path, backupPath, overwrite: true);
+            string backup = path + suffix;
+            for (int n = 2; File.Exists(backup); n++)
+            {
+                if (File.ReadAllBytes(backup).AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+                {
+                    if (move) File.Delete(path);
+                    return true;
+                }
+                backup = $"{path}.{n}{suffix}";
+            }
+            if (move) File.Move(path, backup);
+            else File.Copy(path, backup);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Debug.WriteLine($"pdf-x workspace: cannot back up {path}: {ex.Message}");
+            return false;
         }
     }
 }

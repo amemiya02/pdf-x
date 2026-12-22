@@ -9,15 +9,17 @@ internal static class Services
     public static RecentFilesStore Recent { get; private set; } = null!;
     public static NotesStore Notes { get; private set; } = null!;
     public static SyncTexBridge SyncTex { get; private set; } = null!;
+    /// <summary>Tells when what the stores hold cannot be written to disk.</summary>
+    public static SaveMonitor Saving { get; } = new();
 
     public static void Initialize()
     {
         var root = WorkspacePaths.DefaultRoot;
         Directory.CreateDirectory(root);
-        Settings = new SettingsStore(root);
-        Session = new SessionStore(root);
-        Recent = new RecentFilesStore(root);
-        Notes = new NotesStore(root);
+        Settings = new SettingsStore(root, monitor: Saving);
+        Session = new SessionStore(root, monitor: Saving);
+        Recent = new RecentFilesStore(root, monitor: Saving);
+        Notes = new NotesStore(root, monitor: Saving);
         SyncTex = new SyncTexBridge();
     }
 
@@ -35,6 +37,7 @@ internal static class Services
         return http;
     }
 
-    public static Task FlushAsync() => Task.WhenAll(
-        Settings.FlushAsync(), Session.FlushAsync(), Recent.FlushAsync(), Notes.FlushAsync());
+    /// <summary>Writes what is still waiting to be saved. A file that is locked just now is tried again for <paramref name="retryFor"/>.</summary>
+    public static Task FlushAsync(TimeSpan retryFor) => Task.WhenAll(
+        Settings.FlushAsync(retryFor), Session.FlushAsync(retryFor), Recent.FlushAsync(retryFor), Notes.FlushAsync(retryFor));
 }

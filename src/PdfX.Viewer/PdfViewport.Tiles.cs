@@ -52,9 +52,8 @@ public sealed partial class PdfViewport
         var device = _canvas.Device;
         if (device == null) return;
         var doc = _doc;
-        double z = _sv.ZoomFactor;
         var vis = VisibleContentRect();
-        double extra = vis.Height;
+        double extra = _presenting ? 0 : vis.Height;
         var keep = new Rect(vis.X, Math.Max(0, vis.Y - extra), vis.Width, vis.Height + 2 * extra);
         double cx = vis.X + vis.Width * 0.5, cy = vis.Y + vis.Height * 0.5;
 
@@ -63,43 +62,40 @@ public sealed partial class PdfViewport
         float pxPerDip = PxPerDip;
         float scale = pxPerDip * (float)PageLayout.DipPerPt;
         int prefetch = 0;
+        bool visibleMissing = false;
 
-        int first = Math.Max(0, _layout.PageAt(keep.Y));
+        int first = Math.Max(0, _layout.PageAt(keep.Y)), last = first;
         for (int p = first; p < _layout.Count && _layout.Top(p) < keep.Bottom; p++)
         {
+            last = p;
             bool pageVisible = _layout.Bottom(p) >= vis.Y && _layout.Top(p) <= vis.Bottom;
             if (pageVisible) EnsurePageInfo(p);
 
             // Low-resolution whole-page fallback.
-            var pk = new TileKey(doc, p, TileCache.PreviewScale, 0, 0);
-            if (!TileCache.Contains(pk) && !_failed.Contains(pk))
-            {
-                float ps = PreviewLongEdge / Math.Max(_layout.PageWidthPt(p), _layout.PageHeightPt(p));
-                int pw = Math.Max(1, (int)Math.Ceiling(_layout.PageWidthPt(p) * ps - 0.01));
-                int ph = Math.Max(1, (int)Math.Ceiling(_layout.PageHeightPt(p) * ps - 0.01));
-                double d = Math.Abs(_layout.Top(p) + _layout.PageHeight(p) * 0.5 - cy);
-                AddWant(new Want(pk, new TileRequest(p, ps, 0, 0, pw, ph), RenderPriority.Secondary, d));
-            }
+            WantPreview(doc, p, Math.Abs(_layout.Top(p) + _layout.PageHeight(p) * 0.5 - cy));
 
             double left = SnapLeft(p, pxPerDip), top = SnapTop(p, pxPerDip);
-            int wpx = PagePixels(_layout.PageWidthPt(p), scale), hpx = PagePixels(_layout.PageHeightPt(p), scale);
+            int wpx = PagePixels(_layout.TurnedWidthPt(p), scale), hpx = PagePixels(_layout.TurnedHeightPt(p), scale);
             GetTileRange(keep, left, top, wpx, hpx, pxPerDip, out int tx0, out int ty0, out int tx1, out int ty1);
             for (int ty = ty0; ty <= ty1; ty++)
             {
                 for (int tx = tx0; tx <= tx1; tx++)
                 {
-                    var key = new TileKey(doc, p, _scaleKey, tx, ty);
+                    var key = new TileKey(doc, p, _rotation, _scaleKey, tx, ty);
                     if (TileCache.Contains(key) || _failed.Contains(key)) continue;
                     var r = TileDipRect(left, top, tx, ty, wpx, hpx, pxPerDip);
                     bool visible = r.Right > vis.X && r.X < vis.Right && r.Bottom > vis.Y && r.Y < vis.Bottom;
-                    if (!visible && ++prefetch > MaxPrefetchTiles) continue;
+                    if (visible) visibleMissing = true;
+                    else if (++prefetch > MaxPrefetchTiles) continue;
                     double dx = r.X + r.Width * 0.5 - cx, dy = r.Y + r.Height * 0.5 - cy;
-                    int x0 = tx * TileSize, y0 = ty * TileSize;
-                    var req = new TileRequest(p, scale, x0, y0, Math.Min(TileSize, wpx - x0), Math.Min(TileSize, hpx - y0));
-                    AddWant(new Want(key, req, visible ? RenderPriority.Visible : RenderPriority.Prefetch, dx * dx + dy * dy));
+                    AddWant(new Want(key, TileRequestFor(p, scale, tx, ty, wpx, hpx),
+                        visible ? RenderPriority.Visible : RenderPriority.Prefetch, dx * dx + dy * dy));
                 }
             }
         }
+        if (_presenting) WantNeighbours(doc, ref prefetch);
+        if (!visibleMissing) DropHeldTiles();
+        else foreach (var (old, _) in _heldTiles) TileCache.KeepPages(old, first, last);
 
         // Cancel what left the keep-zone or belongs to an old scale.
         _scratchKeys.Clear();
@@ -120,6 +116,50 @@ public sealed partial class PdfViewport
             _ = RenderTileAsync(doc, device, w.Key, w.Request, w.Priority, cts, gen, devGen);
         }
         TrimPageInfos();
+    }
+
+    private void WantPreview(PdfDocument doc, int p, double distance)
+    {
+        var key = new TileKey(doc, p, _rotation, TileCache.PreviewScale, 0, 0);
+        if (TileCache.Contains(key) || _failed.Contains(key)) return;
+        float w = _layout.TurnedWidthPt(p), h = _layout.TurnedHeightPt(p);
+        float ps = PreviewLongEdge / Math.Max(w, h);
+        int pw = Math.Max(1, (int)Math.Ceiling(w * ps - 0.01));
+        int ph = Math.Max(1, (int)Math.Ceiling(h * ps - 0.01));
+        AddWant(new Want(key, new TileRequest(p, ps, 0, 0, pw, ph, _rotation), RenderPriority.Secondary, distance));
+    }
+
+    private TileRequest TileRequestFor(int p, float scale, int tx, int ty, int wpx, int hpx)
+    {
+        int x0 = tx * TileSize, y0 = ty * TileSize;
+        return new TileRequest(p, scale, x0, y0, Math.Min(TileSize, wpx - x0), Math.Min(TileSize, hpx - y0), _rotation);
+    }
+
+    /// <summary>
+    /// Presenting: the rows either side of the one shown, at the scale each will be shown at, so that
+    /// turning the page finds it ready. The next one comes first.
+    /// </summary>
+    private void WantNeighbours(PdfDocument doc, ref int prefetch)
+    {
+        foreach (int row in (ReadOnlySpan<int>)[_layout.NextRowFirst(_presentPage), _layout.PreviousRowFirst(_presentPage)])
+        {
+            if (row == _layout.RowFirst(_presentPage)) continue;
+            int key = ScaleKeyFor(_layout.RowZoom(row, _sv.ActualWidth, _sv.ActualHeight));
+            float scale = key / 1000f * (float)PageLayout.DipPerPt;
+            for (int p = row; p <= _layout.RowLast(row); p++)
+            {
+                WantPreview(doc, p, double.MaxValue);
+                int wpx = PagePixels(_layout.TurnedWidthPt(p), scale), hpx = PagePixels(_layout.TurnedHeightPt(p), scale);
+                for (int ty = 0; ty * TileSize < hpx; ty++)
+                    for (int tx = 0; tx * TileSize < wpx; tx++)
+                    {
+                        var tile = new TileKey(doc, p, _rotation, key, tx, ty);
+                        if (TileCache.Contains(tile) || _failed.Contains(tile)) continue;
+                        if (++prefetch > MaxPrefetchTiles) return;
+                        AddWant(new Want(tile, TileRequestFor(p, scale, tx, ty, wpx, hpx), RenderPriority.Prefetch, prefetch));
+                    }
+            }
+        }
     }
 
     private void AddWant(in Want w)
@@ -216,9 +256,11 @@ public sealed partial class PdfViewport
             if (TileCache.Add(c.Key, c.Bitmap))
             {
                 uploaded++;
-                _canvas.Invalidate(DirtyRectFor(c.Key));
+                // Turned meanwhile: it is not on screen, and may lie where a turned page has no tile at all.
+                if (c.Key.Rotation == _rotation) InvalidateContent(DirtyRectFor(c.Key));
             }
         }
+        if (uploaded > 0 && _heldTiles.Count > 0) UpdateTiles(); // may have been the last one waited for
         if (!_completions.IsEmpty && Interlocked.Exchange(ref _drainQueued, 1) == 0)
             _dq.TryEnqueue(DispatcherQueuePriority.Low, DrainCompletions);
     }
@@ -232,9 +274,53 @@ public sealed partial class PdfViewport
         float scale = ppd * (float)PageLayout.DipPerPt;
         double left = SnapLeft(p, ppd), top = SnapTop(p, ppd);
         var r = TileDipRect(left, top, key.X, key.Y,
-            PagePixels(_layout.PageWidthPt(p), scale), PagePixels(_layout.PageHeightPt(p), scale), ppd);
+            PagePixels(_layout.TurnedWidthPt(p), scale), PagePixels(_layout.TurnedHeightPt(p), scale), ppd);
         return new Rect(r.X - 1, r.Y - 1, r.Width + 2, r.Height + 2);
     }
+
+    // ───────────────────────────── tiles of an earlier revision ─────────────────────────────
+    //
+    // After ReplaceDocument the new file still has to be drawn. Until it is, the bitmaps of the old one
+    // keep the page from flashing white. Only the bitmaps are held, by staying registered with the cache:
+    // the document itself is released at once and serves as nothing but part of their key. They go once
+    // everything in view has been drawn, and before that when their page is no longer near the view.
+
+    private readonly List<(PdfDocument Doc, IReadOnlyList<PdfSize> Sizes)> _heldTiles = [];
+    private DispatcherQueueTimer? _heldTimer;
+
+    private void HoldTiles(PdfDocument old)
+    {
+        _heldTiles.Add((old, old.PageSizes));
+        // A file rewritten several times in a row. The first one held is the last that was drawn
+        // completely; those after it were replaced before they were.
+        if (_heldTiles.Count > 3)
+        {
+            TileCache.UnregisterViewer(_heldTiles[1].Doc);
+            _heldTiles.RemoveAt(1);
+        }
+        if (_heldTimer is null)
+        {
+            _heldTimer = _dq.CreateTimer();
+            _heldTimer.Interval = TimeSpan.FromSeconds(30); // a page that has not been drawn by then may never be
+            _heldTimer.IsRepeating = false;
+            _heldTimer.Tick += (_, _) => DropHeldTiles();
+        }
+        _heldTimer.Stop();
+        _heldTimer.Start();
+    }
+
+    private void DropHeldTiles()
+    {
+        if (_heldTiles.Count == 0) return;
+        _heldTimer!.Stop();
+        foreach (var (doc, _) in _heldTiles) TileCache.UnregisterViewer(doc);
+        _heldTiles.Clear();
+        _canvas.Invalidate(); // the canvas draws a little beyond the view, where old tiles may still be showing
+    }
+
+    /// <summary>Held tiles only stand in for a page that still has the same size.</summary>
+    private bool CanStandIn(IReadOnlyList<PdfSize> sizes, int p)
+        => p < sizes.Count && _doc!.PageSizes is { } now && p < now.Count && sizes[p] == now[p];
 
     // ───────────────────────────── geometry helpers ─────────────────────────────
 
@@ -309,11 +395,16 @@ public sealed partial class PdfViewport
     private void DrawRegion(CanvasDrawingSession ds, Rect region)
     {
         if (_doc == null || _layout.Count == 0) return;
-        float ppd = _scaleKey != 0 ? PxPerDip : (float)(_rasterizationScale * Math.Max(0.05, _sv.ZoomFactor));
-        double z = Math.Max(0.05, ppd / _rasterizationScale);
+        double z = RasterZoom;
+        float ppd = _scaleKey != 0 ? PxPerDip : (float)(_rasterizationScale * z);
+        ds.Antialiasing = CanvasAntialiasing.Aliased;
+        if (_presenting)
+        {
+            for (int p = _layout.RowFirst(_presentPage); p <= _layout.RowLast(_presentPage); p++) DrawPage(ds, p, region, ppd, z);
+            return;
+        }
         double shadow = _isCompact ? 0 : 5 / z;
         int first = Math.Max(0, _layout.PageAt(region.Y - shadow));
-        ds.Antialiasing = CanvasAntialiasing.Aliased;
         for (int p = first; p < _layout.Count; p++)
         {
             double top = SnapTop(p, ppd);
@@ -323,13 +414,16 @@ public sealed partial class PdfViewport
         }
     }
 
+    /// <summary>Zoom the surface is rasterised at, for sizes meant in screen DIPs.</summary>
+    private double RasterZoom => Math.Max(0.05, _scaleKey != 0 ? PxPerDip / _rasterizationScale : ViewZoom);
+
     private void DrawPage(CanvasDrawingSession ds, int p, Rect region, float ppd, double z)
     {
         var doc = _doc!;
         double left = SnapLeft(p, ppd), top = SnapTop(p, ppd);
         var page = new Rect(left, top, _layout.PageWidth(p), _layout.PageHeight(p));
 
-        if (!_isCompact)
+        if (!_isCompact && !_presenting)
         {
             double u = 1 / z;
             ds.FillRectangle(Inflate(page, 3 * u, 3 * u, 3 * u, 5 * u), Color.FromArgb(8, 0, 0, 0));
@@ -342,35 +436,50 @@ public sealed partial class PdfViewport
         if (area.Width > 0 && area.Height > 0)
         {
             float scale = ppd * (float)PageLayout.DipPerPt;
-            int wpx = PagePixels(_layout.PageWidthPt(p), scale), hpx = PagePixels(_layout.PageHeightPt(p), scale);
+            int wpx = PagePixels(_layout.TurnedWidthPt(p), scale), hpx = PagePixels(_layout.TurnedHeightPt(p), scale);
             GetTileRange(area, left, top, wpx, hpx, ppd, out int tx0, out int ty0, out int tx1, out int ty1);
 
             bool complete = true;
             for (int ty = ty0; ty <= ty1 && complete; ty++)
                 for (int tx = tx0; tx <= tx1; tx++)
-                    if (!TileCache.Contains(new TileKey(doc, p, _scaleKey, tx, ty))) { complete = false; break; }
+                    if (!TileCache.Contains(new TileKey(doc, p, _rotation, _scaleKey, tx, ty))) { complete = false; break; }
 
             if (!complete)
             {
-                var preview = TileCache.TryGet(new TileKey(doc, p, TileCache.PreviewScale, 0, 0));
-                if (preview != null)
-                {
-                    var sz = preview.SizeInPixels;
-                    _painter.Draw(ds, preview, page, new Rect(0, 0, sz.Width, sz.Height), CanvasImageInterpolation.Linear);
-                }
+                foreach (var (old, sizes) in _heldTiles)
+                    if (CanStandIn(sizes, p)) DrawPreview(ds, old, p, page);
+                DrawPreview(ds, doc, p, page);
                 // Older raster scales, least recent first so the most recent ends on top.
                 for (int i = _recentScales.Count - 1; i >= 0; i--)
                     DrawTilesAtScale(ds, doc, p, area, _recentScales[i], CanvasImageInterpolation.Linear);
+                // The previous revision, sharp, is a better stand-in than this one blurred.
+                foreach (var (old, sizes) in _heldTiles)
+                {
+                    if (!CanStandIn(sizes, p)) continue;
+                    for (int i = _recentScales.Count - 1; i >= 0; i--)
+                        DrawTilesAtScale(ds, old, p, area, _recentScales[i], CanvasImageInterpolation.Linear);
+                    DrawTilesAtScale(ds, old, p, area, _scaleKey, CanvasImageInterpolation.NearestNeighbor);
+                }
             }
             DrawTilesAtScale(ds, doc, p, area, _scaleKey, CanvasImageInterpolation.NearestNeighbor);
         }
 
-        // 1-device-pixel hairline just outside the page edge.
-        float hair = 1f / ppd;
-        var hairColor = _painter.Appearance == PageAppearance.Night ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(26, 0, 0, 0);
-        ds.DrawRectangle(Inflate(page, hair * 0.5, hair * 0.5, hair * 0.5, hair * 0.5), hairColor, hair);
+        if (!_presenting)
+        {
+            // 1-device-pixel hairline just outside the page edge.
+            float hair = 1f / ppd;
+            var hairColor = _painter.Appearance == PageAppearance.Night ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(26, 0, 0, 0);
+            ds.DrawRectangle(Inflate(page, hair * 0.5, hair * 0.5, hair * 0.5, hair * 0.5), hairColor, hair);
+        }
 
         DrawPageOverlays(ds, p, z);
+    }
+
+    private void DrawPreview(CanvasDrawingSession ds, PdfDocument doc, int p, Rect page)
+    {
+        if (TileCache.TryGet(new TileKey(doc, p, _rotation, TileCache.PreviewScale, 0, 0)) is not { } preview) return;
+        var sz = preview.SizeInPixels;
+        _painter.Draw(ds, preview, page, new Rect(0, 0, sz.Width, sz.Height), CanvasImageInterpolation.Linear);
     }
 
     private void DrawTilesAtScale(CanvasDrawingSession ds, PdfDocument doc, int p, Rect area, int scaleKey, CanvasImageInterpolation interp)
@@ -379,13 +488,13 @@ public sealed partial class PdfViewport
         float ppd = scaleKey / 1000f;
         float scale = ppd * (float)PageLayout.DipPerPt;
         double left = SnapLeft(p, ppd), top = SnapTop(p, ppd);
-        int wpx = PagePixels(_layout.PageWidthPt(p), scale), hpx = PagePixels(_layout.PageHeightPt(p), scale);
+        int wpx = PagePixels(_layout.TurnedWidthPt(p), scale), hpx = PagePixels(_layout.TurnedHeightPt(p), scale);
         GetTileRange(area, left, top, wpx, hpx, ppd, out int tx0, out int ty0, out int tx1, out int ty1);
         for (int ty = ty0; ty <= ty1; ty++)
         {
             for (int tx = tx0; tx <= tx1; tx++)
             {
-                var bmp = TileCache.TryGet(new TileKey(doc, p, scaleKey, tx, ty));
+                var bmp = TileCache.TryGet(new TileKey(doc, p, _rotation, scaleKey, tx, ty));
                 if (bmp == null) continue;
                 var dest = TileDipRect(left, top, tx, ty, wpx, hpx, ppd);
                 var sz = bmp.SizeInPixels;

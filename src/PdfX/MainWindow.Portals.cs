@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     private void ShowPortal(PortalRequest request)
     {
         _portalTimer?.Stop();
+        if (IsPresenting) return;
 
         // Hovering the same reference again must not rebuild the preview that is already up.
         foreach (var existing in _portals)
@@ -26,7 +27,8 @@ public sealed partial class MainWindow
 
         DismissHoverPortals();
 
-        var card = new PortalCard(request.Tab.Document, request.Link, ViewModel.EffectiveAppearance);
+        var card = new PortalCard(request.Tab.Document, request.Link, ViewModel.EffectiveAppearance,
+            request.Tab.LabelOf(request.Link.Destination.PageIndex), request.Tab.Rotation);
         var entry = new PortalEntry(card, request.Tab, request.FromHover);
         card.CloseRequested += (_, _) => ClosePortal(entry);
         card.PointerLeft += (_, _) => SchedulePortalDismiss();

@@ -20,6 +20,9 @@ public sealed partial class MainWindow
     [
         new("file.open", Strings.Open, "", "Ctrl+O", ["open", "file", "打开", "文件"], () => ViewModel.OpenFileCommand.Execute(null), NeedsDocument: false),
         new("tab.close", Strings.CloseTab, "", "Ctrl+W", ["close", "tab", "关闭"], () => ViewModel.CloseTab(ViewModel.ActiveTab)),
+        new("tab.reopen", Strings.ReopenClosedTab, "\uE7A7", "Ctrl+Shift+T", ["reopen", "undo", "closed", "tab", "恢复", "重新打开"], () => _ = ViewModel.ReopenClosedTabAsync(), NeedsDocument: false),
+        new("print", Strings.Print, "\uE749", "Ctrl+P", ["print", "printer", "paper", "打印"], () => _ = PrintAsync()),
+        new("save.copy", Strings.SaveCopy, "\uE792", "Ctrl+S", ["save", "copy", "export", "annotations", "保存", "副本", "另存为"], () => _ = SaveCopyAsync()),
         new("find", Strings.Find, "", "Ctrl+F", ["find", "search", "查找", "搜索"], () => ShowFind(null)),
         new("go.page", Strings.GoToPage, "", "Ctrl+G", ["goto", "page", "jump", "页码", "跳转"], () => Palette.Show(":")),
         new("go.back", Strings.Back, "", "Alt+←", ["back", "history", "返回", "后退"], () => ViewModel.ActiveTab?.Back()),
@@ -33,13 +36,16 @@ public sealed partial class MainWindow
         new("zoom.width", Strings.FitWidth, "", "Ctrl+2", ["fit", "width", "适合", "宽度"], () => Viewport?.FitWidth()),
         new("zoom.page", Strings.FitPage, "", "Ctrl+0", ["fit", "page", "whole", "适合", "整页"], () => Viewport?.FitPage()),
         new("zoom.actual", Strings.ActualSize, "", "Ctrl+1", ["actual", "100", "实际", "原始"], () => Viewport?.ActualSize()),
+        new("rotate.right", Strings.RotateRight, "\uE7AD", "Ctrl+]", ["rotate", "turn", "clockwise", "旋转", "向右"], () => ViewModel.ActiveTab?.Rotate(1)),
+        new("rotate.left", Strings.RotateLeft, "\uE7AD", "Ctrl+[", ["rotate", "turn", "counterclockwise", "旋转", "向左"], () => ViewModel.ActiveTab?.Rotate(-1)),
         new("split.columns", Strings.SplitRight, "", "Ctrl+\\", ["split", "side", "compare", "分屏", "左右"], () => ToggleSplit(SplitMode.Columns)),
         new("split.rows", Strings.SplitDown, "", "", ["split", "stack", "分屏", "上下"], () => ToggleSplit(SplitMode.Rows)),
         new("layout.single", $"{Strings.PageLayout}: {Strings.LayoutSingle}", "\uE7C3", "", ["layout", "single", "page", "one", "布局", "单页"], () => SetSpread(PageSpreadMode.Single), NeedsDocument: false),
         new("layout.two", $"{Strings.PageLayout}: {Strings.LayoutTwoPage}", "\uE89A", "", ["layout", "two", "pages", "facing", "spread", "double", "dual", "布局", "双页", "双栏", "对开"], () => SetSpread(PageSpreadMode.TwoPage), NeedsDocument: false),
         new("layout.book", $"{Strings.PageLayout}: {Strings.LayoutBook}", "\uE736", "", ["layout", "book", "cover", "facing", "spread", "布局", "双页", "书", "封面"], () => SetSpread(PageSpreadMode.Book), NeedsDocument: false),
         new("ruler", Strings.ReadingRuler, "", "R", ["ruler", "line", "focus", "标尺"], ToggleRuler),
-        new("highlight", Strings.Highlight, "", "Ctrl+H", ["highlight", "mark", "高亮"], () => HighlightSelection()),
+        new("highlight", Strings.HighlightSelection, "", "Ctrl+H", ["highlight", "mark", "高亮"], () => HighlightSelection()),
+        new("copy.paragraph", Strings.CopyAsParagraph, "\uE8C8", "Ctrl+Shift+C", ["copy", "paragraph", "line", "breaks", "复制", "换行", "段落"], CopyAsParagraph),
         new("notes.export", Strings.ExportNotes, "", "", ["export", "markdown", "notes", "导出"], () => _ = ExportNotesAsync()),
         new("paper.original", $"{Strings.Paper}: {Strings.PaperOriginal}", "", "", ["paper", "original", "white", "纸张", "原色"], () => SetPaper(PaperTone.Original), NeedsDocument: false),
         new("paper.sepia", $"{Strings.Paper}: {Strings.PaperSepia}", "", "", ["paper", "sepia", "warm", "暖纸"], () => SetPaper(PaperTone.Sepia), NeedsDocument: false),
@@ -51,9 +57,12 @@ public sealed partial class MainWindow
         new("language.en", $"{Strings.Language}: {Strings.LanguageEnglish}", "\uE774", "", ["language", "english", "英语", "英文", "语言"], () => _ = SetLanguageAsync(AppLanguage.English), NeedsDocument: false),
         new("language.zh", $"{Strings.Language}: {Strings.LanguageChinese}", "\uE774", "", ["language", "chinese", "中文", "简体", "语言"], () => _ = SetLanguageAsync(AppLanguage.ChineseSimplified), NeedsDocument: false),
         new("vim", Strings.VimKeys, "", "", ["vim", "keys", "keyboard", "键位"], () => Services.Settings.Update(s => s.VimKeys = !s.VimKeys), NeedsDocument: false),
+        new("present", Strings.Present, "\uE7B5", "F5", ["present", "presentation", "slideshow", "slides", "放映", "演示", "幻灯片"], TogglePresentation),
         new("fullscreen", Strings.FullScreen, "", "F11", ["fullscreen", "full", "全屏"], ToggleFullScreen, NeedsDocument: false),
         new("reveal", Strings.ShowInExplorer, "", "", ["explorer", "folder", "reveal", "资源管理器", "文件夹"], () => { if (ViewModel.ActiveTab is { } t) RevealInExplorer(t.FilePath); }),
         new("copy.path", Strings.CopyPath, "", "", ["copy", "path", "路径"], () => { if (ViewModel.ActiveTab is { } t) CopyText(t.FilePath, Strings.CopiedPath); }),
+        new("properties", Strings.Properties, "\uE946", "Alt+Enter", ["properties", "info", "metadata", "author", "属性", "信息"], () => _ = ShowPropertiesAsync()),
+        new("settings", Strings.Settings, "\uE713", "Ctrl+,", ["settings", "preferences", "options", "default", "设置", "选项", "默认"], () => _ = ShowSettingsAsync(), NeedsDocument: false),
         new("help.keys", Strings.KeyboardShortcuts, "", "F1", ["keyboard", "shortcuts", "help", "快捷键", "帮助"], () => _ = ShowShortcutsAsync(), NeedsDocument: false),
         new("update.check", Strings.CheckForUpdates, "\uE895", "", ["update", "upgrade", "version", "release", "更新", "升级", "版本"], () => _ = CheckForUpdatesAsync(manual: true), NeedsDocument: false),
         new("about", Strings.About, "", "", ["about", "version", "关于"], () => _ = ShowAboutAsync(), NeedsDocument: false),
@@ -89,15 +98,14 @@ public sealed partial class MainWindow
         };
         if (await ShowAsync(NewDialog(Strings.RestartTitle, body, Strings.RestartNow, Strings.Later)) != ContentDialogResult.Primary) return;
         _restartAfterClose = true;
-        Close();
+        CloseWhenIdle();
     }
 
-    private bool HighlightSelection(HighlightColor color = HighlightColor.Yellow)
+    private void HighlightSelection() => ViewModel.ActiveTab?.HighlightSelection(HighlightColor.Yellow);
+
+    private void CopyAsParagraph()
     {
-        if (ViewModel.ActiveTab is not { } tab) return false;
-        if (tab.HighlightSelection(color) is not null) return true;
-        Notify(Strings.NothingSelected);
-        return false;
+        if (Viewport?.CopySelection(MarkdownExporter.CollapseText) != true) Notify(Strings.NothingSelected);
     }
 
     private void ToggleFullScreen()
@@ -130,29 +138,38 @@ public sealed partial class MainWindow
 
     private void CopyText(string text, string? confirmation = null)
     {
-        var package = new DataPackage();
-        package.SetText(text);
-        Clipboard.SetContent(package);
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            Clipboard.Flush(); // so that it outlives the app
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex); // another program is holding the clipboard
+            Notify(Strings.CopyFailed);
+            return;
+        }
         if (confirmation is not null) Notify(confirmation);
     }
 
     private async Task ExportNotesAsync()
     {
-        if (ViewModel.ActiveTab is not { } tab) return;
+        if (ViewModel.ActiveTab is not { } tab || !tab.NotesReady()) return;
         var notes = Services.Notes.TryGetLoaded(tab.Document.DocumentId);
         if (notes is null || notes.Highlights.Count == 0) { Notify(Strings.NoHighlightsToExport); return; }
+        string title = tab.Document.Title ?? tab.Title;
+        if (await PickSavePathAsync(tab.Title + " — notes", "Markdown", ".md") is not { } target) return;
         try
         {
-            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id) { SuggestedFileName = tab.Title + " — notes" };
-            picker.FileTypeChoices.Add("Markdown", [".md"]);
-            var target = await picker.PickSaveFileAsync();
-            if (target is null) return;
-            await File.WriteAllTextAsync(target.Path, MarkdownExporter.Export(notes, tab.Document.Title ?? tab.Title));
-            Notify(string.Format(Strings.ExportedFormat, Path.GetFileName(target.Path)));
+            await File.WriteAllTextAsync(target, MarkdownExporter.Export(notes, title));
+            Notify(string.Format(Strings.ExportedFormat, Path.GetFileName(target)));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            Notify(string.Format(Strings.OpenFailedFormat, tab.Title));
+            App.Log(ex);
+            Notify(string.Format(Strings.SaveFailedFormat, Path.GetFileName(target)));
         }
     }
 
@@ -168,14 +185,15 @@ public sealed partial class MainWindow
         var quote = new TextBlock
         {
             Text = item.Quote, MaxLines = 3, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Style = Resource.Style("SecondaryText"),
         };
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(quote);
         panel.Children.Add(box);
         var dialog = NewDialog(item.HasNote ? Strings.EditNote : Strings.AddNote, panel, Strings.Save, Strings.Cancel);
         dialog.Opened += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectionStart = box.Text.Length; };
-        if (await ShowAsync(dialog) == ContentDialogResult.Primary) tab.UpdateHighlight(item, note: box.Text, setNote: true);
+        // If it cannot be stored just now, the editor comes back with what was typed.
+        while (await ShowAsync(dialog) == ContentDialogResult.Primary && !tab.UpdateHighlight(item, note: box.Text, setNote: true)) { }
         ActiveView?.FocusViewport();
     }
 
@@ -194,7 +212,7 @@ public sealed partial class MainWindow
         };
         var text = new StackPanel { Spacing = 2 };
         text.Children.Add(new TextBlock { Text = Strings.AppName, FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        text.Children.Add(new TextBlock { Text = string.Format(Strings.VersionFormat, number), Style = (Style)Application.Current.Resources["CaptionText"] });
+        text.Children.Add(new TextBlock { Text = string.Format(Strings.VersionFormat, number), Style = Resource.Style("CaptionText") });
         text.Children.Add(new TextBlock { Text = Strings.AboutBody, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) });
         text.Children.Add(new HyperlinkButton
         {
@@ -213,7 +231,9 @@ public sealed partial class MainWindow
 
     private const string ProjectUrl = "https://github.com/amemiya02/pdf-x";
 
-    private async Task ShowShortcutsAsync()
+    private Task ShowShortcutsAsync() => OnceAsync(ShortcutsDialogAsync);
+
+    private async Task ShortcutsDialogAsync()
     {
         var grid = new Grid { ColumnSpacing = 24, RowSpacing = 8, Width = 480 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -233,7 +253,7 @@ public sealed partial class MainWindow
         void Row(string keys, string description)
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var cap = new Border { Style = (Style)Application.Current.Resources["KeyCap"], HorizontalAlignment = HorizontalAlignment.Left };
+            var cap = new Border { Style = Resource.Style("KeyCap"), HorizontalAlignment = HorizontalAlignment.Left };
             cap.Child = new TextBlock { Text = keys, FontSize = 12 };
             var text = new TextBlock { Text = description, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, FontSize = 13 };
             Grid.SetRow(cap, row); Grid.SetRow(text, row); Grid.SetColumn(text, 1);
@@ -343,6 +363,12 @@ public sealed partial class MainWindow
 
         if (tab is not null)
         {
+            AddItem(items, Strings.Print, () => _ = PrintAsync(), "Ctrl+P").IsEnabled = _job is null;
+            AddItem(items, Strings.SaveCopy, () => _ = SaveCopyAsync(), "Ctrl+S").IsEnabled = _job is null;
+            AddItem(items, Strings.ExportNotes, () => _ = ExportNotesAsync());
+            AddItem(items, Strings.Properties, () => _ = ShowPropertiesAsync(), "Alt+Enter");
+            items.Add(new MenuFlyoutSeparator());
+
             var split = new MenuFlyoutSubItem { Text = Strings.SplitView };
             AddRadio(split.Items, "split", Strings.SplitOff, tab.Split == SplitMode.None, () => tab.SetSplit(SplitMode.None));
             AddRadio(split.Items, "split", Strings.SplitRight, tab.Split == SplitMode.Columns, () => tab.SetSplit(SplitMode.Columns));
@@ -354,6 +380,8 @@ public sealed partial class MainWindow
             AddRadio(layout.Items, "layout", Strings.LayoutTwoPage, settings.PageSpread == PageSpreadMode.TwoPage, () => SetSpread(PageSpreadMode.TwoPage));
             AddRadio(layout.Items, "layout", Strings.LayoutBook, settings.PageSpread == PageSpreadMode.Book, () => SetSpread(PageSpreadMode.Book));
             items.Add(layout);
+            AddItem(items, Strings.RotateRight, () => tab.Rotate(1), "Ctrl+]");
+            AddItem(items, Strings.RotateLeft, () => tab.Rotate(-1), "Ctrl+[");
             AddToggle(items, Strings.ReadingRuler, settings.RulerEnabled, ToggleRuler);
         }
 
@@ -376,13 +404,10 @@ public sealed partial class MainWindow
         items.Add(language);
         items.Add(new MenuFlyoutSeparator());
 
-        AddToggle(items, Strings.HoverPreviews, settings.HoverPreviews, () => Services.Settings.Update(s => s.HoverPreviews = !s.HoverPreviews));
-        AddToggle(items, Strings.VimKeys, settings.VimKeys, () => Services.Settings.Update(s => s.VimKeys = !s.VimKeys));
-        AddToggle(items, Strings.AutoCheckUpdates, settings.CheckForUpdates, () => Services.Settings.Update(s => s.CheckForUpdates = !s.CheckForUpdates));
-        items.Add(new MenuFlyoutSeparator());
-
-        if (tab is not null) AddItem(items, Strings.ExportNotes, () => _ = ExportNotesAsync());
+        if (tab is not null) AddItem(items, Strings.Present, TogglePresentation, "F5");
         AddItem(items, Strings.FullScreen, ToggleFullScreen, "F11");
+        items.Add(new MenuFlyoutSeparator());
+        AddItem(items, Strings.Settings, () => _ = ShowSettingsAsync(), "Ctrl+,");
         AddItem(items, Strings.KeyboardShortcuts, () => _ = ShowShortcutsAsync(), "F1");
         AddItem(items, Strings.CheckForUpdates, () => _ = CheckForUpdatesAsync(manual: true));
         AddItem(items, Strings.About, () => _ = ShowAboutAsync());
@@ -400,9 +425,14 @@ public sealed partial class MainWindow
         {
             case PaletteQueryKind.Page when tab is not null:
                 int page = Math.Clamp(query.Number, 1, tab.PageCount);
+                // In a book whose page 1 comes after a preface, "12" means the page with 12 printed on
+                // it first, and the twelfth page of the file second.
+                int named = tab.FindPageByLabel(query.Number.ToString());
+                bool differs = named >= 0 && named != page - 1;
+                if (differs) rows.Add(NamedPageRow(named));
                 rows.Add(new PaletteItem
                 {
-                    Glyph = "", Title = string.Format(Strings.GoToPageFormat, page),
+                    Glyph = "", Title = string.Format(differs ? Strings.GoToFilePageFormat : Strings.GoToPageFormat, page),
                     Detail = Strings.PageOf(page, tab.PageCount), Invoke = () => tab.GoToPage(page - 1),
                 });
                 if (query.Text.Length > 0 && !char.IsDigit(text.TrimStart()[0])) return rows; // ":12" or "p12" is unambiguous
@@ -421,6 +451,8 @@ public sealed partial class MainWindow
         }
 
         string needle = query.Kind is PaletteQueryKind.Command or PaletteQueryKind.Outline ? query.Text : text.Trim();
+        if (tab is not null && query.Kind is PaletteQueryKind.Mixed or PaletteQueryKind.Command && tab?.FindPageByLabel(needle) is >= 0 and var byName)
+            rows.Add(NamedPageRow(byName)); // "iv", ":A-3"
         bool all = query.Kind is PaletteQueryKind.Empty or PaletteQueryKind.Mixed or PaletteQueryKind.Page;
 
         if (all || query.Kind == PaletteQueryKind.Command)
@@ -450,7 +482,7 @@ public sealed partial class MainWindow
                 if (entries.Count >= 4000) break;
             }
             Append(rows, Strings.GroupOutline, Solid(PaletteRanker.Rank(needle, entries, o => o.Title, null, query.Kind == PaletteQueryKind.Outline ? 12 : 5)),
-                o => new PaletteItem { Glyph = "", Title = o.Title, Detail = Strings.PageNumber(o.PageIndex + 1), Invoke = () => tab.GoTo(o.Destination!.Value) });
+                o => new PaletteItem { Glyph = "", Title = o.Title, Detail = Strings.PageNamed(tab.LabelOf(o.PageIndex)), Invoke = () => tab.GoTo(o.Destination!.Value) });
         }
 
         if (all)
@@ -473,6 +505,12 @@ public sealed partial class MainWindow
 
         if (all && tab is not null && needle.Length > 1 && query.Kind != PaletteQueryKind.Page) rows.Add(FindRow(needle));
         return rows;
+
+        PaletteItem NamedPageRow(int index) => new()
+        {
+            Glyph = "\uE8A5", Title = string.Format(Strings.GoToPageFormat, tab!.LabelOf(index)),
+            Detail = Strings.PageOf(index + 1, tab.PageCount), Invoke = () => tab.GoToPage(index),
+        };
 
         PaletteItem FindRow(string term) => new()
         {

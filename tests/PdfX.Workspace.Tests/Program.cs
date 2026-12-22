@@ -29,9 +29,12 @@ internal static class T
             throw new TestFailure($"{context}{(context is null ? "" : ": ")}expected [{string.Join(", ", e)}] but got [{string.Join(", ", a)}]");
     }
 
+    /// <summary>One for each run: it is deleted at the end, possibly while another run is still at work.</summary>
+    private static readonly string Root = Path.Combine(Path.GetTempPath(), "pdfx-ws-tests", Environment.ProcessId.ToString());
+
     public static string TempDir()
     {
-        string d = Path.Combine(Path.GetTempPath(), "pdfx-ws-tests", Guid.NewGuid().ToString("N"));
+        string d = Path.Combine(Root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(d);
         return d;
     }
@@ -53,7 +56,7 @@ internal static class T
             }
         }
         Console.WriteLine($"{pass} passed, {fail} failed, {pass + fail} total");
-        try { Directory.Delete(Path.Combine(Path.GetTempPath(), "pdfx-ws-tests"), recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        try { Directory.Delete(Root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return fail == 0 ? 0 : 1;
     }
 }
@@ -66,6 +69,7 @@ internal static class Program
     {
         StoreTests.Register();
         NotesTests.Register();
+        RevisionTests.Register();
         HistoryTests.Register();
         FuzzyTests.Register();
         VimTests.Register();

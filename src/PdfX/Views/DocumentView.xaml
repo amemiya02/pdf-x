@@ -37,6 +37,12 @@
                               Content="Aa" Click="FindOption_Click"
                               ToolTipService.ToolTip="{x:Bind local:Strings.MatchCase}"
                               AutomationProperties.Name="{x:Bind local:Strings.MatchCase}"/>
+                <ToggleButton x:Name="WordToggle" Style="{StaticResource ChromeToggle}" Width="30" Click="FindOption_Click"
+                              ToolTipService.ToolTip="{x:Bind local:Strings.WholeWord}"
+                              AutomationProperties.Name="{x:Bind local:Strings.WholeWord}">
+                    <TextBlock Text="ab" TextDecorations="Underline" FontSize="12"
+                               FontFamily="{ThemeResource ContentControlThemeFontFamily}"/>
+                </ToggleButton>
                 <ToggleButton x:Name="RegexToggle" Style="{StaticResource ChromeToggle}" Width="30"
                               FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="12"
                               Content=".*" Click="FindOption_Click"

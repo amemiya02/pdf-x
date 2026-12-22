@@ -25,7 +25,8 @@
 
             <StackPanel Orientation="Horizontal" Spacing="14" Margin="0,28,0,0">
                 <Button Style="{ThemeResource AccentButtonStyle}" MinWidth="132" Height="34" Padding="16,0"
-                        Command="{x:Bind ViewModel.OpenFileCommand}">
+                        Command="{x:Bind ViewModel.OpenFileCommand}"
+                        AutomationProperties.Name="{x:Bind local:Strings.ChooseFile}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <FontIcon Glyph="&#xE8E5;" FontSize="14"/>
                         <TextBlock Text="{x:Bind local:Strings.ChooseFile}"/>
@@ -43,6 +44,7 @@
                           ItemsSource="{x:Bind ViewModel.Recent}"
                           ItemContainerStyle="{StaticResource PlainGridItem}"
                           SelectionMode="None" IsItemClickEnabled="True" ItemClick="Recent_ItemClick"
+                          ContextRequested="Recent_ContextRequested"
                           ContainerContentChanging="Shelf_ContainerContentChanging"
                           ScrollViewer.VerticalScrollMode="Disabled"
                           ScrollViewer.VerticalScrollBarVisibility="Hidden"
@@ -56,7 +58,6 @@
                         <DataTemplate x:DataType="vm:RecentItem">
                             <Grid Width="160" Padding="12,14,12,12" RowSpacing="10" Background="Transparent"
                                   ToolTipService.ToolTip="{x:Bind FilePath}"
-                                  ContextRequested="Recent_ContextRequested"
                                   AutomationProperties.Name="{x:Bind Name}">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="176"/>

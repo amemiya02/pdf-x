@@ -28,6 +28,7 @@ public static class Motion
     /// visible, and fade out when collapsed. Only X/Y move: see <see cref="Controls.Card"/> for
     /// why the element itself is never lifted on Z.
     /// </summary>
+    [DynamicWindowsRuntimeCast(typeof(FrameworkElement))]
     public static void AttachEntrance(UIElement element, Vector2 from, float fromScale = 1f)
     {
         ElementCompositionPreview.SetIsTranslationEnabled(element, true);

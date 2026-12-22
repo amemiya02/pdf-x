@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -62,7 +61,7 @@ public sealed partial class WelcomeView : UserControl
 
     private void Recent_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: RecentItem item } element || _viewModel is not { } viewModel) return;
+        if (ContextItem.Find<RecentItem>(args) is not { } item || _viewModel is not { } viewModel) return;
         var menu = new MenuFlyout();
         Add(Strings.Open.TrimEnd('…'), "", () => _ = viewModel.OpenAsync(item.FilePath));
         Add(Strings.ShowInExplorer, "", () => MainWindow.RevealInExplorer(item.FilePath));
@@ -70,9 +69,7 @@ public sealed partial class WelcomeView : UserControl
         Add(Strings.RemoveFromRecent, "", () => viewModel.RemoveRecent(item.FilePath));
         Add(Strings.ClearRecent, "", viewModel.ClearRecent);
 
-        if (args.TryGetPosition(element, out var point)) menu.ShowAt(element, new FlyoutShowOptions { Position = point });
-        else menu.ShowAt(element);
-        args.Handled = true;
+        ContextItem.Show(menu, args);
 
         void Add(string text, string glyph, Action action)
         {

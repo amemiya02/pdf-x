@@ -66,7 +66,7 @@ public sealed partial class PdfViewport
     {
         if (_closed || pageIndex < 0 || pageIndex >= _layout.Count) return;
         _flashes.Add(new FlashItem { Page = pageIndex, Rect = rect, Start = Stopwatch.GetTimestamp() });
-        _canvas.Invalidate(FlashDirty(pageIndex, rect));
+        InvalidateContent(FlashDirty(pageIndex, rect));
         EnsureRendering();
     }
 
@@ -80,10 +80,19 @@ public sealed partial class PdfViewport
         return null;
     }
 
+    /// <summary>Redraws part of the pages. Win2D throws for a rectangle that reaches outside the canvas as it is now.</summary>
+    private void InvalidateContent(Rect r)
+    {
+        r = Intersect(r, new Rect(0, 0, _canvas.ActualWidth, _canvas.ActualHeight));
+        if (r.Width <= 0 || r.Height <= 0) return;
+        try { _canvas.Invalidate(r); }
+        catch (ArgumentException) { _canvas.Invalidate(); } // the surface is a rounded size, or about to be another one
+    }
+
     private Rect FlashDirty(int page, PdfRect rect)
     {
         var r = _layout.ToContent(page, rect);
-        double pad = 6 / Math.Max(0.05, _sv.ZoomFactor);
+        double pad = 6 / Math.Max(0.05, ViewZoom);
         return new Rect(r.X - pad, r.Y - pad, r.Width + 2 * pad, r.Height + 2 * pad);
     }
 
@@ -95,7 +104,7 @@ public sealed partial class PdfViewport
         for (int i = _flashes.Count - 1; i >= 0; i--)
         {
             var f = _flashes[i];
-            _canvas.Invalidate(FlashDirty(f.Page, f.Rect));
+            InvalidateContent(FlashDirty(f.Page, f.Rect));
             if ((now - f.Start) / (double)Stopwatch.Frequency >= FlashSeconds) _flashes.RemoveAt(i);
         }
         return _flashes.Count > 0;
@@ -105,7 +114,7 @@ public sealed partial class PdfViewport
     {
         if (page < 0 || page >= _layout.Count) return;
         var r = _layout.PageRect(page);
-        _canvas.Invalidate(new Rect(r.X - 2, r.Y - 2, r.Width + 4, r.Height + 4));
+        InvalidateContent(new Rect(r.X - 2, r.Y - 2, r.Width + 4, r.Height + 4));
     }
 
     private void InvalidatePages(int first, int last)
@@ -123,7 +132,7 @@ public sealed partial class PdfViewport
         }
         var top = _layout.PageRect(first);
         var bottom = _layout.PageRect(last);
-        _canvas.Invalidate(new Rect(0, top.Y - 2, _layout.Width, bottom.Bottom - top.Y + 4));
+        InvalidateContent(new Rect(0, top.Y - 2, _layout.Width, bottom.Bottom - top.Y + 4));
     }
 
     private Color SelectionColor()
@@ -226,14 +235,8 @@ public sealed partial class PdfViewport
             {
                 if (t.Page != p) continue;
                 if (_hintTyped.Length > 0 && !label.StartsWith(_hintTyped, StringComparison.Ordinal)) continue;
-                var at = PageRectToContent(p, t.Bounds);
-                double w = (label.Length * 7.5 + 8) / z, h = 16 / z;
-                // A wide link keeps its label over its first letters; a narrow one (a page number, a
-                // citation) would be hidden entirely, so its label sits just to the left instead.
-                bool narrow = at.Width < w * 2.5;
-                var box = narrow
-                    ? new Rect(Math.Max(0, at.X - w - 3 / z), at.Y + (at.Height - h) * 0.5, w, h)
-                    : new Rect(at.X - 2 / z, at.Y - h * 0.6, w, h);
+                var box = HintBox(t, label, z);
+                double w = box.Width, h = box.Height;
                 ds.FillRoundedRectangle(box, (float)(3 / z), (float)(3 / z), HintBack);
                 ds.DrawRoundedRectangle(box, (float)(3 / z), (float)(3 / z), Color.FromArgb(90, 0, 0, 0), (float)(1 / z));
                 double x = box.X + 4 / z;
@@ -249,7 +252,32 @@ public sealed partial class PdfViewport
         }
     }
 
+    /// <summary>Where a link's label goes. The letters stay upright however the pages are turned.</summary>
+    private Rect HintBox(LinkTarget t, string label, double z)
+    {
+        var at = _layout.ToContent(t.Page, t.Bounds);
+        double w = (label.Length * 7.5 + 8) / z, h = 16 / z;
+        // A wide link keeps its label over its first letters; a narrow one (a page number, a
+        // citation) would be hidden entirely, so its label sits just before it instead.
+        bool narrow = _layout.IsSideways ? at.Height < h * 2.5 : at.Width < w * 2.5;
+        var (x, y) = _rotation switch
+        {
+            PageRotation.Quarter => (at.X + (at.Width - w) * 0.5, narrow ? at.Y - h - 3 / z : at.Y - 2 / z),
+            PageRotation.ThreeQuarter => (at.X + (at.Width - w) * 0.5, narrow ? at.Bottom + 3 / z : at.Bottom - h + 2 / z),
+            PageRotation.Half => narrow
+                ? (at.Right + 3 / z, at.Y + (at.Height - h) * 0.5)
+                : (at.Right - w + 2 / z, at.Bottom - h * 0.4),
+            _ => narrow
+                ? (at.X - w - 3 / z, at.Y + (at.Height - h) * 0.5)
+                : (at.X - 2 / z, at.Y - h * 0.6),
+        };
+        return new Rect(Math.Clamp(x, 0, Math.Max(0, _layout.Width - w)), Math.Clamp(y, 0, Math.Max(0, _layout.Height - h)), w, h);
+    }
+
     // ───────────────────────────── ruler ─────────────────────────────
+    //
+    // The ruler is a horizontal band over a line of text. On pages lying on their side the lines run up
+    // or down, so there it is not shown; on pages upside down it still moves down the screen.
 
     private bool _rulerEnabled;
     private int _rulerPage = -1;
@@ -260,6 +288,11 @@ public sealed partial class PdfViewport
     private double _rulerFromTop, _rulerFromHeight;
     private double _rulerAnimT = 1;
     private const double RulerFixedStepDip = 26;
+
+    private bool RulerShown => _rulerEnabled && !_presenting && !_layout.IsSideways;
+
+    /// <summary>A step down the screen (1) or up (-1) as a step through the lines of the page.</summary>
+    private int AlongPage(int dir) => _rotation == PageRotation.Half ? -dir : dir;
 
     public bool RulerEnabled
     {
@@ -278,25 +311,39 @@ public sealed partial class PdfViewport
         }
     }
 
+    /// <summary>Moves the ruler by lines of text. Where it is not shown the view scrolls instead.</summary>
     public void MoveRuler(int lines)
     {
-        if (!_rulerEnabled || lines == 0 || !IsReady) return;
+        if (!RulerShown) { ScrollByLines(lines * 2.0); return; }
+        if (lines == 0 || !IsReady) return;
         if (_rulerPage < 0) PlaceRulerInitial();
         int step = Math.Sign(lines);
         for (int i = 0; i < Math.Abs(lines); i++) StepRuler(step);
         EnsureRulerVisible(step);
     }
 
+    /// <summary>Puts the ruler back on the nearest line of a new revision of the document.</summary>
+    private void ReplaceRuler()
+    {
+        int p = _rulerPage = Math.Min(_rulerPage, _layout.Count - 1);
+        if (p < 0) return;
+        _rulerLine = -1;
+        _rulerWaitingText = true;
+        SnapRulerDisplay();
+        WithText(p, t => { if (_rulerPage == p && _rulerWaitingText) ApplyRulerText(p, t); });
+    }
+
     private void PlaceRulerInitial()
     {
-        if (!IsReady) return;
+        if (!IsReady || !RulerShown) return;
         var c = ViewportToContent(new Point(0, ViewportHeight * 0.25));
         int p = Math.Clamp(_layout.NearestPageAt(c), 0, _layout.Count - 1);
         var pt = _layout.ToPage(p, c);
         _rulerPage = p;
         _rulerLine = -1;
-        float h = (float)(RulerFixedStepDip / _sv.ZoomFactor * PageLayout.PtPerDip);
-        _rulerRect = new PdfRect(0, Math.Clamp(pt.Y, 0, _layout.PageHeightPt(p) - h), _layout.PageWidthPt(p), h);
+        float h = (float)(RulerFixedStepDip / ViewZoom * PageLayout.PtPerDip);
+        float y = _rotation == PageRotation.Half ? pt.Y - h : pt.Y;
+        _rulerRect = new PdfRect(0, Math.Clamp(y, 0, Math.Max(0, _layout.PageHeightPt(p) - h)), _layout.PageWidthPt(p), h);
         _rulerWaitingText = true;
         SnapRulerDisplay();
         WithText(p, t => { if (_rulerPage == p && _rulerWaitingText) ApplyRulerText(p, t); });
@@ -331,10 +378,11 @@ public sealed partial class PdfViewport
     {
         int p = _rulerPage;
         if (p < 0) return;
+        int along = AlongPage(dir);
         PageText? text = _pages.TryGetValue(p, out var info) ? info.Text : null;
         if (text != null && _rulerLine >= 0 && text.Lines.Length > 0)
         {
-            int next = NextNonEmptyLine(text, _rulerLine, dir);
+            int next = NextNonEmptyLine(text, _rulerLine, along);
             if (next >= 0) { SetRulerLine(p, next, text, true); return; }
             MoveRulerToPage(p + dir, dir);
             return;
@@ -342,22 +390,22 @@ public sealed partial class PdfViewport
         if (text != null && text.Lines.Length > 0)
         {
             // Fixed band on a page that has text (e.g. over a figure): go to the next real line in that direction.
-            float edge = dir > 0 ? _rulerRect.Bottom - 0.5f : _rulerRect.Y + 0.5f;
+            float edge = along > 0 ? _rulerRect.Bottom - 0.5f : _rulerRect.Y + 0.5f;
             int found = -1;
             for (int i = 0; i < text.Lines.Length; i++)
             {
                 var lb = text.Lines[i].Bounds;
                 if (lb.IsEmpty) continue;
-                if (dir > 0 && lb.Y + lb.Height * 0.5f > edge && (found < 0 || lb.Y < text.Lines[found].Bounds.Y)) found = i;
-                if (dir < 0 && lb.Y + lb.Height * 0.5f < edge && (found < 0 || lb.Y > text.Lines[found].Bounds.Y)) found = i;
+                if (along > 0 && lb.Y + lb.Height * 0.5f > edge && (found < 0 || lb.Y < text.Lines[found].Bounds.Y)) found = i;
+                if (along < 0 && lb.Y + lb.Height * 0.5f < edge && (found < 0 || lb.Y > text.Lines[found].Bounds.Y)) found = i;
             }
             if (found >= 0) { SetRulerLine(p, found, text, true); return; }
             MoveRulerToPage(p + dir, dir);
             return;
         }
         // Fixed step (no text layer, or text still loading).
-        float stepPt = (float)(RulerFixedStepDip / _sv.ZoomFactor * PageLayout.PtPerDip);
-        float y = _rulerRect.Y + dir * stepPt;
+        float stepPt = (float)(RulerFixedStepDip / ViewZoom * PageLayout.PtPerDip);
+        float y = _rulerRect.Y + along * stepPt;
         if (y < 0 || y + _rulerRect.Height > _layout.PageHeightPt(p))
         {
             MoveRulerToPage(p + dir, dir);
@@ -379,14 +427,15 @@ public sealed partial class PdfViewport
         if (page < 0 || page >= _layout.Count) return;
         _rulerPage = page;
         _rulerLine = -1;
-        float stepPt = (float)(RulerFixedStepDip / _sv.ZoomFactor * PageLayout.PtPerDip);
+        float stepPt = (float)(RulerFixedStepDip / ViewZoom * PageLayout.PtPerDip);
         float ph = _layout.PageHeightPt(page);
-        _rulerRect = new PdfRect(0, dir > 0 ? 0 : Math.Max(0, ph - stepPt), _layout.PageWidthPt(page), stepPt);
+        int along = AlongPage(dir);
+        _rulerRect = new PdfRect(0, along > 0 ? 0 : Math.Max(0, ph - stepPt), _layout.PageWidthPt(page), stepPt);
         StartRulerAnimation();
         WithText(page, t =>
         {
             if (_rulerPage != page || _rulerLine >= 0 || t.Lines.Length == 0) return;
-            int li = dir > 0 ? NextNonEmptyLine(t, -1, 1) : NextNonEmptyLine(t, t.Lines.Length, -1);
+            int li = along > 0 ? NextNonEmptyLine(t, -1, 1) : NextNonEmptyLine(t, t.Lines.Length, -1);
             if (li >= 0) { SetRulerLine(page, li, t, true); EnsureRulerVisible(dir); }
         });
     }
@@ -394,15 +443,15 @@ public sealed partial class PdfViewport
     private void EnsureRulerVisible(int dir)
     {
         if (!IsReady || _rulerPage < 0) return;
-        double z = _sv.ZoomFactor;
+        var (x, y, z) = Rest;
         var band = _layout.ToContent(_rulerPage, _rulerRect);
-        double top = band.Y * z - (_scrollAnim ? _targetY : _sv.VerticalOffset);
+        double top = band.Y * z - y;
         double bottom = top + band.Height * z;
         double vh = ViewportHeight;
         if (dir > 0 && bottom > vh * 0.75 || top < 0 && dir > 0)
-            SmoothScrollTo(_scrollAnim ? _targetX : _sv.HorizontalOffset, band.Y * z - vh * 0.25);
+            SmoothScrollTo(x, band.Y * z - vh * 0.25);
         else if (dir < 0 && top < vh * 0.25 || bottom > vh && dir < 0)
-            SmoothScrollTo(_scrollAnim ? _targetX : _sv.HorizontalOffset, band.Bottom * z - vh * 0.75);
+            SmoothScrollTo(x, band.Bottom * z - vh * 0.75);
     }
 
     private void RulerTargetContent(out double top, out double height)
@@ -448,11 +497,11 @@ public sealed partial class PdfViewport
 
     private void OnRulerDraw(CanvasControl sender, CanvasDrawEventArgs args)
     {
-        if (_closed || !_rulerEnabled || !IsReady || _rulerPage < 0 || _rulerPage >= _layout.Count) return;
+        if (_closed || !RulerShown || !IsReady || _rulerPage < 0 || _rulerPage >= _layout.Count) return;
         var ds = args.DrawingSession;
-        double z = _sv.ZoomFactor;
+        double z = ViewZoom;
         double w = sender.ActualWidth, h = sender.ActualHeight;
-        double top = _rulerAnimTop * z - _sv.VerticalOffset;
+        double top = _rulerAnimTop * z - ViewY;
         double bottom = top + _rulerAnimHeight * z;
         bool night = _painter.Appearance == PageAppearance.Night;
         var mask = night ? Color.FromArgb(0x59, 0, 0, 0) : Color.FromArgb(0x30, 0, 0, 0);

@@ -9,10 +9,12 @@ namespace PdfX.Viewer;
 public static class PageThumbnails
 {
     /// <summary>
-    /// Renders a page to an ImageSource of the given device-pixel width (Thumbnail priority).
+    /// Renders a page, turned by <paramref name="rotation"/>, to an ImageSource of the given
+    /// device-pixel width (Thumbnail priority).
     /// Call on the UI thread; returns null if cancelled or the page cannot be rendered.
     /// </summary>
-    public static async Task<ImageSource?> RenderAsync(PdfDocument document, int pageIndex, int pixelWidth, CancellationToken ct = default)
+    public static async Task<ImageSource?> RenderAsync(PdfDocument document, int pageIndex, int pixelWidth,
+        PageRotation rotation = PageRotation.None, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(document);
         var dq = DispatcherQueue.GetForCurrentThread()
@@ -21,13 +23,14 @@ public static class PageThumbnails
         if (pageIndex < 0 || pageIndex >= sizes.Count || pixelWidth <= 0) return null;
         var size = sizes[pageIndex];
         float w = size.Width > 0 ? size.Width : 612f, h = size.Height > 0 ? size.Height : 792f;
+        if (rotation is PageRotation.Quarter or PageRotation.ThreeQuarter) (w, h) = (h, w);
         float scale = pixelWidth / w;
         int ph = Math.Max(1, (int)Math.Ceiling(h * scale - 0.01f));
 
         RenderedTile? tile;
         try
         {
-            tile = await document.RenderAsync(new TileRequest(pageIndex, scale, 0, 0, pixelWidth, ph), RenderPriority.Thumbnail, ct)
+            tile = await document.RenderAsync(new TileRequest(pageIndex, scale, 0, 0, pixelWidth, ph, rotation), RenderPriority.Thumbnail, ct)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return null; }

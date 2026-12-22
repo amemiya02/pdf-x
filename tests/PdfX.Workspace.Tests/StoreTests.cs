@@ -19,6 +19,46 @@ internal static class StoreTests
             T.Eq(240.0, s.SidebarWidth);
             T.Eq("code -g \"%f\":%l:%c", s.EditorCommand);
             T.Eq(DefaultZoomMode.FitWidth, s.DefaultZoom);
+            T.Eq(PrintSize.ShrinkToFit, s.PrintSize);
+            T.True(s.ReloadChangedFiles);
+        });
+
+        T.Add("settings: print size and reload round-trip; undefined print size repaired", async () =>
+        {
+            string root = T.TempDir();
+            var store = new SettingsStore(root, Fast);
+            store.Update(s => { s.PrintSize = PrintSize.ActualSize; s.ReloadChangedFiles = false; });
+            await store.FlushAsync();
+            var r = new SettingsStore(root, Fast);
+            T.Eq(PrintSize.ActualSize, r.Current.PrintSize);
+            T.True(!r.Current.ReloadChangedFiles);
+            r.Update(s => s.PrintSize = (PrintSize)9);
+            T.Eq(PrintSize.ShrinkToFit, r.Current.PrintSize);
+        });
+
+        T.Add("session + recent: rotation round-trips, defaults to 0 and is normalised", async () =>
+        {
+            string root = T.TempDir();
+            var session = new SessionStore(root, Fast);
+            session.Save(new SessionState { Tabs = [new TabState { FilePath = "a.pdf", Rotation = 1, SplitFilePath = "a.pdf", SplitAnchor = new ViewAnchor { Rotation = 3 } }] });
+            await session.FlushAsync();
+            var tab = session.Load().Tabs[0];
+            T.Eq(1, tab.Rotation);
+            T.Eq(3, tab.SplitAnchor!.Rotation);
+            File.WriteAllText(session.FilePath, """{"tabs":[{"filePath":"a.pdf"},{"filePath":"b.pdf","rotation":-1,"splitFilePath":"b.pdf","splitAnchor":{"rotation":6}}]}""");
+            var tabs = session.Load().Tabs;
+            T.Eq(0, tabs[0].Rotation);
+            T.Eq(3, tabs[1].Rotation);
+            T.Eq(2, tabs[1].SplitAnchor!.Rotation);
+
+            var recent = new RecentFilesStore(root, Fast);
+            recent.SetPosition(@"C:\a.pdf", new ReadingPosition { PageIndex = 1, Rotation = 2 });
+            await recent.FlushAsync();
+            T.True(new RecentFilesStore(root).TryGetPosition(@"C:\a.pdf", out var a) && a.Rotation == 2);
+            File.WriteAllText(recent.FilePath, """{"positions":{"C:\\a.pdf":{"pageIndex":1},"C:\\b.pdf":{"pageIndex":1,"rotation":5}}}""");
+            var loaded = new RecentFilesStore(root);
+            T.True(loaded.TryGetPosition(@"C:\a.pdf", out a) && a.Rotation == 0);
+            T.True(loaded.TryGetPosition(@"C:\b.pdf", out var b) && b.Rotation == 1);
         });
 
         T.Add("settings: round-trip, debounce, event", async () =>

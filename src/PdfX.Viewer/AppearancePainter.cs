@@ -9,7 +9,7 @@ namespace PdfX.Viewer;
 /// Draws appearance-independent tile bitmaps through the colour transform of the current
 /// <see cref="PageAppearance"/>. Effect graphs are built once and only their source is swapped per draw.
 /// </summary>
-internal sealed class AppearancePainter : IDisposable
+internal sealed partial class AppearancePainter : IDisposable
 {
     public static readonly Color SepiaPaper = Color.FromArgb(255, 0xF6, 0xEE, 0xDB);
     public static readonly Color SepiaInk = Color.FromArgb(255, 0x3B, 0x34, 0x26);

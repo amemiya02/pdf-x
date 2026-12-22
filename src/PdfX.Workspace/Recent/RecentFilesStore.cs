@@ -32,6 +32,8 @@ public sealed record ReadingPosition
     public double Zoom { get; init; } = 1;
     /// <summary>Zoom mode.</summary>
     public ZoomMode ZoomMode { get; init; } = ZoomMode.FitWidth;
+    /// <summary>Clockwise quarter turns applied by the reader, 0-3.</summary>
+    public int Rotation { get; init; }
     /// <summary>When the position was recorded (UTC); used to evict old entries.</summary>
     public DateTime UpdatedUtc { get; init; }
 }
@@ -63,16 +65,18 @@ public sealed class RecentFilesStore
 
     private readonly object _gate = new();
     private readonly DebouncedSaver _saver;
+    /// <summary>What the file was like when it was last read or written.</summary>
+    private JsonFileStatus _file;
     private List<RecentFile> _items;
     private readonly Dictionary<string, ReadingPosition> _positions;
     private IReadOnlyList<RecentFile> _snapshot;
 
     /// <summary>Loads <c>&lt;rootDirectory&gt;\recent.json</c> (local file only).</summary>
-    public RecentFilesStore(string rootDirectory, TimeSpan? saveDelay = null)
+    public RecentFilesStore(string rootDirectory, TimeSpan? saveDelay = null, SaveMonitor? monitor = null)
     {
         FilePath = Path.Combine(rootDirectory, "recent.json");
-        var data = VersionedJsonFile.TryLoad(FilePath, WorkspaceJsonContext.Default.RecentFilesData, RecentFilesData.CurrentSchemaVersion)
-                   ?? new RecentFilesData();
+        _file = VersionedJsonFile.Load(FilePath, WorkspaceJsonContext.Default.RecentFilesData, RecentFilesData.CurrentSchemaVersion, out var stored);
+        var data = stored ?? new RecentFilesData();
         _items = (data.Items ?? [])
             .Where(i => i is not null && !string.IsNullOrWhiteSpace(i.FilePath))
             .DistinctBy(i => i.FilePath, WorkspacePaths.PathComparer)
@@ -82,9 +86,9 @@ public sealed class RecentFilesStore
         _positions = new Dictionary<string, ReadingPosition>(WorkspacePaths.PathComparer);
         foreach (var (k, v) in data.Positions ?? [])
             if (!string.IsNullOrWhiteSpace(k) && v is not null)
-                _positions[k] = v;
+                _positions[k] = v with { Rotation = v.Rotation & 3 };
         _snapshot = _items.ToArray();
-        _saver = new DebouncedSaver(Write, saveDelay ?? WorkspacePaths.DefaultSaveDelay);
+        _saver = new DebouncedSaver(Write, saveDelay ?? WorkspacePaths.DefaultSaveDelay, monitor);
     }
 
     /// <summary>Full path of the backing file.</summary>
@@ -223,8 +227,8 @@ public sealed class RecentFilesStore
             return _positions.TryGetValue(path, out position!);
     }
 
-    /// <summary>Writes pending changes immediately.</summary>
-    public Task FlushAsync() => _saver.FlushAsync();
+    /// <summary>Writes pending changes immediately, trying again for <paramref name="retryFor"/> if that fails.</summary>
+    public Task FlushAsync(TimeSpan retryFor = default) => _saver.FlushAsync(retryFor);
 
     private int IndexOf(string path) =>
         _items.FindIndex(i => WorkspacePaths.PathComparer.Equals(i.FilePath, path));
@@ -247,6 +251,6 @@ public sealed class RecentFilesStore
             };
             bytes = VersionedJsonFile.Serialize(data, WorkspaceJsonContext.Default.RecentFilesData);
         }
-        AtomicFile.WriteAllBytes(FilePath, bytes);
+        VersionedJsonFile.Write(FilePath, bytes, ref _file);
     }
 }

@@ -19,8 +19,16 @@ public enum PageSpread
 
 public enum LinkHintAction { Navigate, Preview }
 
-/// <summary>X/Y = page point shown at the viewport's top-left corner.</summary>
-public readonly record struct ViewAnchor(int PageIndex, float X, float Y, double Zoom, ZoomMode Mode);
+/// <summary>
+/// X/Y = page point shown at the viewport's top-left corner, in points of the page as stored,
+/// whichever way <see cref="PdfViewport.Rotation"/> has turned it. It can lie beside the page.
+/// (0, 0) always means the top left of the page on screen.
+/// </summary>
+public readonly record struct ViewAnchor(int PageIndex, float X, float Y, double Zoom, ZoomMode Mode)
+{
+    /// <summary>How the pages were turned then: which way the text goes on from this corner.</summary>
+    public PageRotation Rotation { get; init; }
+}
 
 public sealed record ViewportHighlight(string Id, int PageIndex, IReadOnlyList<PdfRect> Rects, Windows.UI.Color Color);
 

@@ -34,6 +34,12 @@ public sealed partial class HostWindow : Window
         root.Children.Add(_viewport);
         Content = root;
         AppWindow.Resize(new SizeInt32(1100, 900));
+        if (args.Contains("--selftest"))
+        {
+            // Somebody may be working on this desktop: stay out of the way, and out of reach of a stray click.
+            AppWindow.IsShownInSwitchers = false;
+            AppWindow.Move(new PointInt32(-20000, -20000));
+        }
 
         _viewport.ViewChanged += (s, e) => _viewChangedCount++;
         _viewport.SelectionChanged += (s, e) => _selectionChangedCount++;
@@ -42,6 +48,7 @@ public sealed partial class HostWindow : Window
         _viewport.ExternalLinkRequested += (s, u) => Log($"ExternalLinkRequested {u}");
         _viewport.LinkHoverStarted += (s, e) => Log($"LinkHoverStarted {e.Label} -> p{e.Destination.PageIndex}");
 
+        Application.Current.UnhandledException += (s, e) => Log("UNHANDLED " + e.Exception);
         root.Loaded += async (s, e) => await RunAsync();
     }
 
@@ -66,26 +73,34 @@ public sealed partial class HostWindow : Window
             _viewport.Document = doc;
             doc.Release(); // viewport holds its own reference
             _viewport.Focus(FocusState.Programmatic);
-            if (selftest) await SelfTestAsync(doc);
+            if (selftest)
+            {
+                if (!_args.Contains("--checks-only")) await SelfTestAsync(doc);
+                await FeatureChecksAsync(path);
+            }
         }
         catch (Exception ex)
         {
             Log("FATAL " + ex);
+            _failed++;
         }
         finally
         {
             if (selftest)
             {
+                Log($"RESULT {_passed} passed, {_failed} failed");
                 Log("closing");
                 _viewport.Close();
                 _log.Flush();
-                Application.Current.Exit();
+                Environment.Exit(_failed); // Application.Exit reports success whatever ExitCode says
             }
         }
     }
 
     private async Task Step(string name, Func<Task> action)
     {
+        // --only <text>: just the steps with this in their name.
+        if (Array.IndexOf(_args, "--only") is >= 0 and var i && i + 1 < _args.Length && !name.Contains(_args[i + 1], StringComparison.OrdinalIgnoreCase)) return;
         try
         {
             await action();
@@ -93,6 +108,7 @@ public sealed partial class HostWindow : Window
         catch (Exception ex)
         {
             Log($"STEP {name} FAILED: {ex}");
+            _failed++;
         }
     }
 
@@ -183,7 +199,7 @@ public sealed partial class HostWindow : Window
             var spans = _viewport.GetSelection();
             Log($"SelectAll: HasSelection={_viewport.HasSelection} spans={spans.Count} chars={text.Length} rects(p0)={(spans.Count > 0 ? spans[0].Rects.Count : -1)}");
             Log("text head: " + text[..Math.Min(160, text.Length)].Replace('\n', '|'));
-            Log($"CopySelection={_viewport.CopySelection()}");
+            if (_args.Contains("--clipboard")) Log($"CopySelection={_viewport.CopySelection()}"); // replaces what the user has copied
             Capture("07-selectall");
             _viewport.ClearSelection();
             Log($"selectionChanged={_selectionChangedCount} selectionCompleted={_selectionCompletedCount} (expected 0)");
@@ -296,27 +312,45 @@ public sealed partial class HostWindow : Window
     {
         try
         {
-            nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            GetClientRect(hwnd, out var rc);
-            int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top;
-            nint screenDc = GetDC(0);
-            nint memDc = CreateCompatibleDC(screenDc);
-            nint bmp = CreateCompatibleBitmap(screenDc, w, h);
-            nint old = SelectObject(memDc, bmp);
-            PrintWindow(hwnd, memDc, 1 | 2); // PW_CLIENTONLY | PW_RENDERFULLCONTENT
-            var bi = new BITMAPINFOHEADER { biSize = 40, biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
-            byte[] px = new byte[w * h * 4];
-            unsafe
-            {
-                fixed (byte* p = px) GetDIBits(memDc, bmp, 0, (uint)h, p, ref bi, 0);
-            }
-            SelectObject(memDc, old);
-            DeleteObject(bmp); DeleteDC(memDc); ReleaseDC(0, screenDc);
+            var shot = Grab();
             string file = Path.Combine(_outDir, name + ".png");
-            WritePng(file, px, w, h);
-            Log($"captured {file} ({w}x{h})");
+            WritePng(file, shot.Bgra, shot.Width, shot.Height);
+            Log($"captured {file} ({shot.Width}x{shot.Height})");
         }
         catch (Exception ex) { Log($"capture {name} failed: {ex.Message}"); }
+    }
+
+    private sealed record Shot(byte[] Bgra, int Width, int Height, double Scale)
+    {
+        /// <summary>0 (black) to 255 (white) at a point given in DIPs; -1 outside the window.</summary>
+        public int Grey(double x, double y)
+        {
+            int px = (int)Math.Floor(x * Scale), py = (int)Math.Floor(y * Scale);
+            if (px < 0 || py < 0 || px >= Width || py >= Height) return -1;
+            int i = (py * Width + px) * 4;
+            return (Bgra[i] + Bgra[i + 1] + Bgra[i + 2]) / 3;
+        }
+    }
+
+    private Shot Grab()
+    {
+        nint hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        GetClientRect(hwnd, out var rc);
+        int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top;
+        nint screenDc = GetDC(0);
+        nint memDc = CreateCompatibleDC(screenDc);
+        nint bmp = CreateCompatibleBitmap(screenDc, w, h);
+        nint old = SelectObject(memDc, bmp);
+        PrintWindow(hwnd, memDc, 1 | 2); // PW_CLIENTONLY | PW_RENDERFULLCONTENT
+        var bi = new BITMAPINFOHEADER { biSize = 40, biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+        byte[] px = new byte[w * h * 4];
+        unsafe
+        {
+            fixed (byte* p = px) GetDIBits(memDc, bmp, 0, (uint)h, p, ref bi, 0);
+        }
+        SelectObject(memDc, old);
+        DeleteObject(bmp); DeleteDC(memDc); ReleaseDC(0, screenDc);
+        return new Shot(px, w, h, Content.XamlRoot.RasterizationScale);
     }
 
     private static void WritePng(string path, byte[] bgra, int w, int h)

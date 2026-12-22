@@ -7,6 +7,9 @@ namespace PdfX.ViewModels;
 
 public enum SplitMode { None, Columns, Rows }
 
+/// <param name="LostHighlights">Passages that were highlighted before and are not in the new version.</param>
+public readonly record struct ReloadResult(bool ContentChanged, int LostHighlights);
+
 /// <summary>
 /// One open document: its viewports, navigation history, find session, highlights and the
 /// data behind the sidebar. Purely state and behaviour; <see cref="Views.DocumentView"/> hosts it.
@@ -15,10 +18,16 @@ public sealed partial class DocumentTab : ObservableObject
 {
     private const int MaxHits = 2000;
 
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private readonly List<SearchHit> _hits = [];
     private CancellationTokenSource? _findCts;
     private int _headHits; // hits on pages before the page the search started from
     private bool _closed;
+    private bool _notesShown;
+    private IReadOnlyList<string>? _pageLabels;
+    private DocumentWatcher? _watcher;
+    private Task<bool>? _checking;
+    private bool _fileChangedAgain;
 
     private DocumentTab(ShellViewModel shell, PdfDocument document)
     {
@@ -26,28 +35,27 @@ public sealed partial class DocumentTab : ObservableObject
         Document = document;
         FilePath = document.FilePath;
         Title = Path.GetFileNameWithoutExtension(document.FileName);
-
-        var thumbs = new ThumbnailItem[document.PageCount];
-        for (int i = 0; i < thumbs.Length; i++) thumbs[i] = new ThumbnailItem(this, i, document.PageSizes[i]);
-        Thumbnails = thumbs;
-        if (thumbs.Length > 0) thumbs[0].IsCurrent = true;
+        BuildThumbnails();
 
         Primary = CreateViewport();
         Active = Primary;
     }
 
     public ShellViewModel Shell { get; }
-    public PdfDocument Document { get; }
+    /// <summary>The file as it was last read. Replaced by <see cref="ReloadAsync"/> when it changes on disk.</summary>
+    public PdfDocument Document { get; private set; }
     public string FilePath { get; }
     public string Title { get; }
+    public override string ToString() => Title; // what a screen reader calls the tab
     public int PageCount => Document.PageCount;
 
     public PdfViewport Primary { get; }
     public PdfViewport? Secondary { get; private set; }
     public PdfViewport Active { get; private set; }
     public NavigationHistory<ViewAnchor> History { get; } = new();
+    public PageRotation Rotation { get; private set; }
 
-    public IReadOnlyList<ThumbnailItem> Thumbnails { get; }
+    [ObservableProperty] public partial IReadOnlyList<ThumbnailItem> Thumbnails { get; private set; } = [];
     public ObservableCollection<HighlightItem> Highlights { get; } = [];
     public ObservableCollection<SearchHitItem> Hits { get; } = [];
 
@@ -77,6 +85,7 @@ public sealed partial class DocumentTab : ObservableObject
     [ObservableProperty] public partial bool IsFindOpen { get; set; }
     [ObservableProperty] public partial string FindQuery { get; set; } = "";
     [ObservableProperty] public partial bool FindMatchCase { get; set; }
+    [ObservableProperty] public partial bool FindWholeWord { get; set; }
     [ObservableProperty] public partial bool FindUseRegex { get; set; }
     [ObservableProperty] public partial int ActiveHitIndex { get; set; } = -1;
     [ObservableProperty] public partial string FindSummary { get; set; } = "";
@@ -88,6 +97,8 @@ public sealed partial class DocumentTab : ObservableObject
     public event EventHandler? ViewStateChanged;
     /// <summary>Raised when a secondary viewport is created or destroyed.</summary>
     public event EventHandler? LayoutChanged;
+    /// <summary>Raised after <see cref="Document"/> was replaced by a newer version of the file.</summary>
+    public event EventHandler<ReloadResult>? Reloaded;
 
     public static async Task<DocumentTab> CreateAsync(ShellViewModel shell, PdfDocument document)
     {
@@ -95,8 +106,12 @@ public sealed partial class DocumentTab : ObservableObject
         tab.ApplySettings(Services.Settings.Current);
         tab.Primary.Document = document;
         tab.RefreshViewState();
-        _ = tab.LoadOutlineAsync();
-        await tab.LoadNotesAsync();
+        _ = tab.LoadStructureAsync();
+        Services.Notes.Changed += tab.OnNotesChanged;
+        // Normally there at once. Finding the highlights of a changed document again can take
+        // longer, and must not keep the document itself from being shown.
+        await Task.WhenAny(tab.LoadNotesAsync(), Task.Delay(300));
+        tab.WatchFile();
         return tab;
     }
 
@@ -121,9 +136,12 @@ public sealed partial class DocumentTab : ObservableObject
 
     private void RefreshViewState()
     {
-        CurrentPage = Active.CurrentPage;
+        int first = Active.CurrentPage, last = Active.CurrentRowLastPage;
+        CurrentPage = first;
         ZoomLabel = $"{Math.Round(Active.Zoom * 100)}%";
-        PageLabel = Strings.PageOf(Active.CurrentPage + 1, PageCount, Active.CurrentRowLastPage + 1);
+        string position = Strings.PageOf(first + 1, PageCount, last + 1);
+        PageLabel = _pageLabels is null ? position
+            : Strings.LabelledPage(last > first ? $"{LabelOf(first)}–{LabelOf(last)}" : LabelOf(first), position);
         ViewStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -134,6 +152,7 @@ public sealed partial class DocumentTab : ObservableObject
             v.Appearance = Shell.EffectiveAppearance;
             v.Spread = (PageSpread)(int)settings.PageSpread;
             v.RulerEnabled = settings.RulerEnabled && ReferenceEquals(v, Active);
+            v.SmoothScrolling = settings.SmoothScrolling;
         }
     }
 
@@ -161,6 +180,8 @@ public sealed partial class DocumentTab : ObservableObject
             var second = CreateViewport();
             second.Appearance = Primary.Appearance;
             second.Spread = Primary.Spread;
+            second.Rotation = Rotation;
+            second.SmoothScrolling = Primary.SmoothScrolling;
             second.Document = Document;
             second.RestoreAnchor(Primary.GetAnchor());
             Secondary = second;
@@ -168,6 +189,18 @@ public sealed partial class DocumentTab : ObservableObject
         }
         Split = mode;
         LayoutChanged?.Invoke(this, EventArgs.Empty);
+        RefreshViewState();
+    }
+
+    /// <summary>Turns every page a quarter (or more) clockwise. Positions and highlights stay where they are on the page.</summary>
+    public void Rotate(int quarterTurns) => SetRotation((PageRotation)(((int)Rotation + quarterTurns) & 3));
+
+    public void SetRotation(PageRotation rotation)
+    {
+        if (rotation == Rotation) return;
+        Rotation = rotation;
+        foreach (var v in Viewports()) v.Rotation = rotation;
+        BuildThumbnails();
         RefreshViewState();
     }
 
@@ -185,46 +218,104 @@ public sealed partial class DocumentTab : ObservableObject
     public bool Back()
     {
         if (!History.TryGoBack(Active.GetAnchor(), out var target)) return false;
-        Active.GoTo(new PdfDestination(target.PageIndex, target.X, target.Y));
+        Active.ReturnTo(target);
         return true;
     }
 
     public bool Forward()
     {
         if (!History.TryGoForward(Active.GetAnchor(), out var target)) return false;
-        Active.GoTo(new PdfDestination(target.PageIndex, target.X, target.Y));
+        Active.ReturnTo(target);
         return true;
     }
 
     public void SetMark(char mark)
     {
         var a = Active.GetAnchor();
-        var position = new MarkPosition(a.PageIndex, a.X, a.Y, a.Zoom);
+        var position = new MarkPosition(a.PageIndex, a.X, a.Y, a.Zoom) { Rotation = (int)a.Rotation };
         if (char.IsUpper(mark)) Services.Notes.SetGlobalMark(mark, FilePath, Document.DocumentId, position);
-        else Services.Notes.SetMark(Document.DocumentId, mark, position);
+        else if (NotesReady()) Services.Notes.SetMark(Document.DocumentId, mark, position, FilePath);
     }
 
     public bool JumpToMark(char mark)
     {
         if (!Services.Notes.TryGetMark(Document.DocumentId, mark, out var p)) return false;
-        GoTo(new PdfDestination(p.PageIndex, p.X, p.Y));
+        GoTo(p);
         return true;
+    }
+
+    /// <summary>A mark is the view it was set in, not a point to be brought into view.</summary>
+    public void GoTo(MarkPosition mark)
+    {
+        History.Push(Active.GetAnchor());
+        Active.ReturnTo(new ViewAnchor(mark.PageIndex, mark.X, mark.Y, mark.Zoom, ZoomMode.Custom)
+        {
+            Rotation = mark.Rotation is { } turns ? (PageRotation)(turns & 3) : Active.Rotation, // unknown: as if set the way the pages lie now
+        });
     }
 
     // ───────────────────────── sidebar data ─────────────────────────
 
-    private async Task LoadOutlineAsync()
+    private void BuildThumbnails()
     {
+        foreach (var old in Thumbnails) old.Recycle();
+        var thumbs = new ThumbnailItem[Document.PageCount];
+        for (int i = 0; i < thumbs.Length; i++) thumbs[i] = new ThumbnailItem(this, i, Document.PageSizes[i], Rotation);
+        if ((uint)CurrentPage < (uint)thumbs.Length) thumbs[CurrentPage].IsCurrent = true;
+        Thumbnails = thumbs;
+    }
+
+    /// <summary>The page's printed name ("iv", "A-3") when the document defines one, otherwise its number.</summary>
+    public string LabelOf(int pageIndex) =>
+        _pageLabels is { } labels && (uint)pageIndex < (uint)labels.Count && labels[pageIndex].Length > 0
+            ? labels[pageIndex] : (pageIndex + 1).ToString();
+
+    /// <summary>The page with this printed name, or -1. Only for documents whose names differ from the page numbers.</summary>
+    public int FindPageByLabel(string label)
+    {
+        if (_pageLabels is not { } labels || label.Length == 0) return -1;
+        // "I" and "i" can both exist (a volume and its preface), so an exact match goes first.
+        int found = -1;
+        for (int i = 0; i < labels.Count; i++)
+        {
+            if (string.Equals(labels[i], label, StringComparison.Ordinal)) return i;
+            if (found < 0 && string.Equals(labels[i], label, StringComparison.OrdinalIgnoreCase)) found = i;
+        }
+        return found;
+    }
+
+    /// <summary>Page names, then the table of contents, which shows them.</summary>
+    private async Task LoadStructureAsync()
+    {
+        var document = Document;
         try
         {
-            var nodes = await Document.GetOutlineAsync();
-            if (_closed) return;
-            Outline = OutlineItem.Build(nodes);
-            ShowOutlineEmpty = Outline.Count == 0;
+            var labels = await document.GetPageLabelsAsync(); // null, not an exception, when there are none
+            if (_closed || !ReferenceEquals(document, Document)) return;
+            if (labels is not null || _pageLabels is not null)
+            {
+                _pageLabels = labels;
+                foreach (var thumb in Thumbnails) thumb.Label = LabelOf(thumb.PageIndex);
+                foreach (var h in Highlights) h.PageText = Strings.PageNamed(LabelOf(h.PageIndex));
+                RefreshViewState();
+            }
         }
         catch (Exception)
         {
-            ShowOutlineEmpty = true;
+            // Plain page numbers will do.
+        }
+        try
+        {
+            var nodes = await document.GetOutlineAsync();
+            if (_closed || !ReferenceEquals(document, Document)) return;
+            var outline = OutlineItem.Build(nodes, LabelOf);
+            OutlineItem.KeepExpansion(Outline, outline);
+            Outline = outline;
+            ShowOutlineEmpty = outline.Count == 0;
+        }
+        catch (Exception)
+        {
+            ShowOutlineEmpty = Outline.Count == 0;
         }
     }
 
@@ -262,44 +353,127 @@ public sealed partial class DocumentTab : ObservableObject
 
     private async Task LoadNotesAsync()
     {
+        var document = Document;
         try
         {
-            var notes = await Services.Notes.LoadAsync(Document.DocumentId, FilePath);
-            if (_closed) return;
-            foreach (var h in notes.Highlights.OrderBy(h => h.PageIndex).ThenBy(h => h.CharIndex))
-                Highlights.Add(new HighlightItem(h));
-            ShowHighlightsEmpty = Highlights.Count == 0;
-            PushHighlights();
+            var notes = await LoadNotesAsync(document, FilePath);
+            if (!_closed && ReferenceEquals(document, Document)) ShowNotes(Services.Notes.TryGetLoaded(document.DocumentId) ?? notes);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // Notes are optional; an unreadable sidecar must never block reading.
+            App.Log(ex); // an unreadable sidecar must never block reading
         }
+    }
+
+    /// <summary>
+    /// False while the notes of this document are still being read, or could not be: then says so and
+    /// tries again, rather than losing what the reader is about to add.
+    /// </summary>
+    public bool NotesReady()
+    {
+        if (Services.Notes.TryGetLoaded(Document.DocumentId) is not null) return true;
+        Shell.Notify(Strings.NotesNotReady);
+        _ = LoadNotesAsync();
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the notes of a document. When the file is a changed version of one that has notes, its
+    /// highlights are found again by their text, so they stay on the words they were made on.
+    /// </summary>
+    private static Task<DocumentNotes> LoadNotesAsync(PdfDocument document, string filePath, PdfDocument? replaces = null) =>
+        Services.Notes.LoadAsync(document.DocumentId, filePath, document.LegacyDocumentId, highlights => RelocateAsync(document, highlights), replaces?.DocumentId);
+
+    private static async Task<IReadOnlyList<Highlight>> RelocateAsync(PdfDocument document, IReadOnlyList<Highlight> highlights)
+    {
+        var anchors = new TextAnchor[highlights.Count];
+        for (int i = 0; i < anchors.Length; i++)
+            anchors[i] = new TextAnchor(highlights[i].PageIndex, highlights[i].CharIndex, highlights[i].Text, highlights[i].Before, highlights[i].After,
+                NearbyOnly: highlights[i].Detached);
+        var found = await document.LocateAsync(anchors);
+
+        var moved = new Highlight[highlights.Count];
+        for (int i = 0; i < moved.Length; i++)
+        {
+            if (found[i] is not { } at) { moved[i] = highlights[i] with { Detached = true }; continue; }
+            moved[i] = highlights[i] with
+            {
+                PageIndex = at.PageIndex, CharIndex = at.CharIndex, Length = at.Length, Text = at.Text,
+                Rects = ToRects(at.Rects), Detached = false,
+            };
+            // The words around it may have been edited: the next revision is compared with these.
+            try { moved[i] = WithContext(moved[i], (await document.GetPageTextAsync(at.PageIndex)).Text); }
+            catch (Exception) { /* the old ones will do */ }
+        }
+        return moved;
+    }
+
+    /// <summary>Adds the words around a highlight, which tell it from the same words elsewhere if the file changes.</summary>
+    private static Highlight WithContext(Highlight model, string pageText)
+    {
+        int start = Math.Clamp(model.CharIndex, 0, pageText.Length), end = Math.Clamp(start + model.Length, start, pageText.Length);
+        return model with
+        {
+            Before = pageText[Math.Max(0, start - Highlight.MaxContext)..start],
+            After = pageText[end..Math.Min(pageText.Length, end + Highlight.MaxContext)],
+        };
+    }
+
+    private void ShowNotes(DocumentNotes notes)
+    {
+        _notesShown = true;
+        Highlights.Clear();
+        foreach (var h in notes.Highlights.OrderBy(h => h.PageIndex).ThenBy(h => h.CharIndex))
+            Highlights.Add(NewItem(h));
+        ShowHighlightsEmpty = Highlights.Count == 0;
+        PushHighlights();
+    }
+
+    private HighlightItem NewItem(Highlight model) => new(model, LabelOf(model.PageIndex));
+
+    private static RectF[] ToRects(IReadOnlyList<PdfRect> rects)
+    {
+        var result = new RectF[rects.Count];
+        for (int i = 0; i < result.Length; i++) result[i] = new RectF(rects[i].X, rects[i].Y, rects[i].Width, rects[i].Height);
+        return result;
     }
 
     /// <summary>Turns the active selection into highlights (one per page). Returns the last one.</summary>
     public HighlightItem? HighlightSelection(HighlightColor color, string? note = null)
     {
+        if (!Active.HasSelection) { Shell.Notify(Strings.NothingSelected); return null; }
+        if (!NotesReady()) return null;
         HighlightItem? last = null;
         foreach (var span in Active.GetSelection())
         {
             if (span.Length <= 0 || span.Rects.Count == 0) continue;
-            var rects = new RectF[span.Rects.Count];
-            for (int i = 0; i < rects.Length; i++)
-            {
-                var r = span.Rects[i];
-                rects[i] = new RectF(r.X, r.Y, r.Width, r.Height);
-            }
             var model = Services.Notes.AddHighlight(Document.DocumentId,
-                Highlight.Create(span.PageIndex, span.CharIndex, span.Length, rects, span.Text, color, note));
-            last = new HighlightItem(model);
+                Highlight.Create(span.PageIndex, span.CharIndex, span.Length, ToRects(span.Rects), span.Text, color, note), FilePath);
+            last = NewItem(model);
             InsertSorted(last);
+            _ = RememberContextAsync(last);
         }
         if (last is null) return null;
         Active.ClearSelection();
         ShowHighlightsEmpty = false;
         PushHighlights();
         return last;
+    }
+
+    private async Task RememberContextAsync(HighlightItem item)
+    {
+        var document = Document;
+        try
+        {
+            string text = (await document.GetPageTextAsync(item.PageIndex)).Text;
+            if (_closed || !ReferenceEquals(document, Document)) return;
+            var around = WithContext(item.Model, text);
+            Services.Notes.UpdateHighlight(document.DocumentId, item.Id, h => h with { Before = around.Before, After = around.After }, FilePath);
+        }
+        catch (Exception)
+        {
+            // Only a hint; the highlight works without it.
+        }
     }
 
     private void InsertSorted(HighlightItem item)
@@ -310,23 +484,73 @@ public sealed partial class DocumentTab : ObservableObject
         Highlights.Insert(i, item);
     }
 
-    public void UpdateHighlight(HighlightItem item, HighlightColor? color = null, string? note = null, bool setNote = false)
+    /// <summary>False, with a word to the reader, when the change could not be made.</summary>
+    public bool UpdateHighlight(HighlightItem item, HighlightColor? color = null, string? note = null, bool setNote = false)
     {
-        var model = item.Model with
+        if (!NotesReady()) return false;
+        // The file may have been reloaded while a menu or the note editor was open, which gives every
+        // highlight a new item: writing this one's data back would undo its move.
+        if (FindHighlight(item.Id) is not { } shown) { Shell.Notify(Strings.HighlightGone); return false; }
+        // Only what the reader changed: the rest may have been edited in another tab or window since it was shown here.
+        var stored = Services.Notes.UpdateHighlight(Document.DocumentId, item.Id, h => h with
         {
-            Color = color ?? item.Model.Color,
-            Note = setNote ? (string.IsNullOrWhiteSpace(note) ? null : note.Trim()) : item.Model.Note,
-            ModifiedUtc = DateTime.UtcNow,
-        };
-        if (!Services.Notes.UpdateHighlight(Document.DocumentId, model)) return;
-        item.Apply(model);
+            Color = color ?? h.Color,
+            Note = setNote ? (string.IsNullOrWhiteSpace(note) ? null : note.Trim()) : h.Note,
+        }, FilePath);
+        if (stored is null) { Shell.Notify(Strings.HighlightGone); return false; }
+        // The place stays: while a new version of the file is loading, the store has that of the new one already.
+        shown.Apply(shown.Model with { Color = stored.Color, Note = stored.Note });
         PushHighlights();
+        return true;
     }
 
     public void RemoveHighlight(HighlightItem item)
     {
-        Services.Notes.RemoveHighlight(Document.DocumentId, item.Id);
-        Highlights.Remove(item);
+        if (!NotesReady()) return;
+        Services.Notes.RemoveHighlight(Document.DocumentId, item.Id, FilePath);
+        if (FindHighlight(item.Id) is { } shown) Highlights.Remove(shown);
+        ShowHighlightsEmpty = Highlights.Count == 0;
+        PushHighlights();
+    }
+
+    private void OnNotesChanged(object? sender, NotesChangedEventArgs e)
+    {
+        if (e.Kind is NotesChangeKind.MarkSet or NotesChangeKind.GlobalMarkSet) return;
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_closed || e.DocumentId != Document.DocumentId) return;
+            if (e.Kind == NotesChangeKind.EarlierNotesRefused) Shell.Notify(string.Format(Strings.EarlierNotesKeptFormat, Title));
+            else RefreshNotes();
+        });
+    }
+
+    /// <summary>
+    /// Shows what another tab, another window or the store itself has changed. Only reads, so that a tab never answers a change
+    /// with another one; after an edit made here there is nothing left to do.
+    /// </summary>
+    private void RefreshNotes()
+    {
+        if (_closed || !_notesShown || Services.Notes.TryGetLoaded(Document.DocumentId) is not { } notes) return;
+        var stored = notes.Highlights.ToDictionary(h => h.Id);
+        bool changed = false;
+        for (int i = Highlights.Count - 1; i >= 0; i--)
+        {
+            var item = Highlights[i];
+            if (stored.TryGetValue(item.Id, out var model) && model.PageIndex == item.PageIndex && model.CharIndex == item.Model.CharIndex && model.Detached == item.IsDetached)
+            {
+                stored.Remove(item.Id);
+                if (ReferenceEquals(model, item.Model)) continue;
+                changed |= model.Color != item.Model.Color || model.Note != item.Model.Note;
+                item.Apply(model);
+            }
+            else
+            {
+                Highlights.RemoveAt(i); // removed, or added again below at its new place
+                changed = true;
+            }
+        }
+        foreach (var model in stored.Values) InsertSorted(NewItem(model));
+        if (!changed && stored.Count == 0) return;
         ShowHighlightsEmpty = Highlights.Count == 0;
         PushHighlights();
     }
@@ -339,13 +563,14 @@ public sealed partial class DocumentTab : ObservableObject
 
     private void PushHighlights()
     {
-        var list = new ViewportHighlight[Highlights.Count];
-        for (int i = 0; i < list.Length; i++)
+        var list = new List<ViewportHighlight>(Highlights.Count);
+        foreach (var item in Highlights)
         {
-            var m = Highlights[i].Model;
+            var m = item.Model;
+            if (m.Detached || m.PageIndex >= PageCount) continue;
             var rects = new PdfRect[m.Rects.Count];
             for (int r = 0; r < rects.Length; r++) rects[r] = new PdfRect(m.Rects[r].X, m.Rects[r].Y, m.Rects[r].W, m.Rects[r].H);
-            list[i] = new ViewportHighlight(m.Id, m.PageIndex, rects, Inks.Swatch(m.Color));
+            list.Add(new ViewportHighlight(m.Id, m.PageIndex, rects, Inks.Swatch(m.Color)));
         }
         foreach (var v in Viewports()) v.SetHighlights(list);
     }
@@ -354,6 +579,137 @@ public sealed partial class DocumentTab : ObservableObject
     {
         PushHighlights();
         viewport.SetSearchHits(_hits, ActiveHitIndex);
+    }
+
+    // ───────────────────────── a file that changes ─────────────────────────
+
+    private void WatchFile()
+    {
+        _watcher = new DocumentWatcher(FilePath);
+        _watcher.Settled += () => _dispatcher.TryEnqueue(CheckFile);
+    }
+
+    /// <summary>Reloads if the file on disk is no longer the one on screen. Cheap to call; safe to call often.</summary>
+    public void CheckFile()
+    {
+        if (!_closed && Services.Settings.Current.ReloadChangedFiles) _ = MatchFileAsync();
+    }
+
+    /// <summary>
+    /// Reloads if needed, whatever the settings say. False when the file on disk still differs from the
+    /// one on screen, because it is incomplete or cannot be opened.
+    /// </summary>
+    public Task<bool> MatchFileAsync()
+    {
+        _fileChangedAgain = true; // also tells a check that is under way to look once more
+        return _checking is { IsCompleted: false } running ? running : _checking = RunCheckAsync();
+    }
+
+    private async Task<bool> RunCheckAsync()
+    {
+        try
+        {
+            // A program may need a while to finish writing: keep trying, less and less often.
+            for (int attempt = 0; !_closed && attempt < 8;)
+            {
+                _fileChangedAgain = false;
+                var document = Document;
+                var (changed, complete) = await Task.Run(() => (document.HasChangedOnDisk(), DocumentWatcher.IsComplete(FilePath)));
+                if (_closed) break;
+                if (!changed)
+                {
+                    if (_fileChangedAgain) continue;
+                    return true;
+                }
+                if (complete || attempt >= 6) // a few old PDFs have no end marker at all
+                {
+                    try
+                    {
+                        await ReloadAsync();
+                        attempt = 0;
+                        if (_fileChangedAgain) continue;
+                        return !_closed;
+                    }
+                    catch (PdfPasswordRequiredException) { return false; } // now protected with something else
+                    catch (PdfLoadException) { }
+                }
+                await Task.Delay(200 << Math.Min(++attempt, 5));
+                if (_fileChangedAgain) attempt = 0; // still being written, so give it more time
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex); // the version on screen stays
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Continues with the file as it is now: same place, same zoom, same search, and highlights on
+    /// the passages they belong to. Throws, changing nothing, while the file is not readable.
+    /// </summary>
+    private async Task ReloadAsync()
+    {
+        var old = Document;
+        var fresh = await old.ReopenAsync();
+        bool adopted = false;
+        try
+        {
+            var before = new Dictionary<string, Highlight>(Highlights.Count);
+            foreach (var h in Highlights) before[h.Id] = h.Model;
+
+            DocumentNotes? notes = null;
+            try { notes = await LoadNotesAsync(fresh, FilePath, replaces: old); }
+            catch (Exception ex) { App.Log(ex); } // the new version is still worth showing
+            if (_closed) return;
+
+            bool contentChanged = fresh.DocumentId != old.DocumentId;
+
+            Document = fresh;
+            adopted = true;
+            CurrentPage = Math.Clamp(CurrentPage, 0, Math.Max(0, PageCount - 1));
+            foreach (var v in Viewports()) v.ReplaceDocument(fresh);
+            BuildThumbnails();
+            // Read again: a highlight made while the new version was loading has been added to it since.
+            if (notes is not null) ShowNotes(Services.Notes.TryGetLoaded(fresh.DocumentId) ?? notes);
+            else PushHighlights();
+            RefreshViewState();
+            _ = LoadStructureAsync();
+            if (HasFindQuery) RunFind(scroll: false);
+
+            int lost = 0;
+            foreach (var h in Highlights)
+                if (h.IsDetached && before.TryGetValue(h.Id, out var was) && !was.Detached) lost++;
+            Reloaded?.Invoke(this, new ReloadResult(contentChanged, lost));
+            _ = PlaceLateAsync(before);
+        }
+        finally
+        {
+            (adopted ? old : fresh).Release();
+        }
+    }
+
+    /// <summary>Highlights made while a new version was loading were made on the old one: finds their place in the new.</summary>
+    private async Task PlaceLateAsync(Dictionary<string, Highlight> before)
+    {
+        var document = Document;
+        var late = Highlights.Where(h => h.IsDetached && !before.ContainsKey(h.Id)).Select(h => h.Model with { Detached = false }).ToArray();
+        if (late.Length == 0) return;
+        try
+        {
+            var placed = await RelocateAsync(document, late);
+            if (_closed || !ReferenceEquals(document, Document)) return;
+            foreach (var model in placed)
+            {
+                if (model.Detached) continue;
+                // Only the place is new: colour and note may have been edited meanwhile.
+                Services.Notes.UpdateHighlight(document.DocumentId, model.Id, h => model with { Color = h.Color, Note = h.Note }, FilePath);
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex); // they stay in the sidebar, and the next version is searched for them again
+        }
     }
 
     // ───────────────────────── find ─────────────────────────
@@ -374,6 +730,7 @@ public sealed partial class DocumentTab : ObservableObject
     }
 
     partial void OnFindMatchCaseChanged(bool value) { if (IsFindOpen) RunFind(); }
+    partial void OnFindWholeWordChanged(bool value) { if (IsFindOpen) RunFind(); }
     partial void OnFindUseRegexChanged(bool value) { if (IsFindOpen) RunFind(); }
 
     private void ClearFind()
@@ -389,7 +746,7 @@ public sealed partial class DocumentTab : ObservableObject
         foreach (var v in Viewports()) v.SetSearchHits([], -1);
     }
 
-    private async void RunFind()
+    private async void RunFind(bool scroll = true)
     {
         ClearFind();
         var text = FindQuery;
@@ -400,7 +757,7 @@ public sealed partial class DocumentTab : ObservableObject
         {
             await Task.Delay(140, cts.Token); // let fast typing settle
             int startPage = Active.CurrentPage;
-            var query = new SearchQuery(text, FindMatchCase, FindUseRegex);
+            var query = new SearchQuery(text, FindMatchCase, FindUseRegex, FindWholeWord);
             FindSummary = Strings.Searching;
             long lastPush = Environment.TickCount64;
             bool capped = false;
@@ -411,7 +768,7 @@ public sealed partial class DocumentTab : ObservableObject
                 if (hit.PageIndex < startPage)
                 {
                     _hits.Insert(_headHits, hit);
-                    Hits.Insert(_headHits, new SearchHitItem(hit));
+                    Hits.Insert(_headHits, new SearchHitItem(hit, LabelOf(hit.PageIndex)));
                     // Only hits at or after the insertion point move down by one.
                     if (ActiveHitIndex >= _headHits) ActiveHitIndex++;
                     _headHits++;
@@ -419,10 +776,10 @@ public sealed partial class DocumentTab : ObservableObject
                 else
                 {
                     _hits.Add(hit);
-                    Hits.Add(new SearchHitItem(hit));
+                    Hits.Add(new SearchHitItem(hit, LabelOf(hit.PageIndex)));
                 }
 
-                if (ActiveHitIndex < 0) ActivateHit(_hits.IndexOf(hit), scroll: true);
+                if (ActiveHitIndex < 0) ActivateHit(_hits.IndexOf(hit), scroll);
                 if (_hits.Count >= MaxHits) { capped = true; break; }
 
                 if (Environment.TickCount64 - lastPush > 120)
@@ -491,6 +848,7 @@ public sealed partial class DocumentTab : ObservableObject
             Y = a.Y,
             Zoom = a.Zoom,
             ZoomMode = (SessionZoomMode)(int)a.Mode,
+            Rotation = (int)Rotation,
             SplitRatio = SplitRatio,
             SplitOrientation = Split == SplitMode.Rows ? SplitOrientation.Vertical : SplitOrientation.Horizontal,
         };
@@ -508,6 +866,7 @@ public sealed partial class DocumentTab : ObservableObject
 
     public void RestoreState(TabState state)
     {
+        SetRotation((PageRotation)(state.Rotation & 3));
         Primary.RestoreAnchor(new ViewAnchor(state.PageIndex, state.X, state.Y, state.Zoom, (ZoomMode)(int)state.ZoomMode));
         if (state.SplitAnchor is { } b && state.SplitFilePath is not null)
         {
@@ -524,7 +883,7 @@ public sealed partial class DocumentTab : ObservableObject
         Services.Recent.SetPosition(FilePath, new ReadingPosition
         {
             PageIndex = a.PageIndex, X = a.X, Y = a.Y, Zoom = a.Zoom,
-            ZoomMode = (SessionZoomMode)(int)a.Mode, UpdatedUtc = DateTime.UtcNow,
+            ZoomMode = (SessionZoomMode)(int)a.Mode, Rotation = (int)Rotation, UpdatedUtc = DateTime.UtcNow,
         });
         Services.Recent.Touch(FilePath, Document.Title, PageCount, a.PageIndex);
     }
@@ -533,6 +892,8 @@ public sealed partial class DocumentTab : ObservableObject
     {
         if (_closed) return;
         _closed = true;
+        Services.Notes.Changed -= OnNotesChanged;
+        _watcher?.Dispose();
         RememberPosition();
         _findCts?.Cancel();
         foreach (var t in Thumbnails) t.Recycle();

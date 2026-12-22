@@ -59,6 +59,7 @@ public sealed partial class DocumentView : UserControl
     public event EventHandler? PortalHoverEnded;
     public event EventHandler<HighlightItem>? NoteRequested;
     public event EventHandler<string>? PaletteRequested;
+    public event EventHandler? CopyAsParagraphRequested;
     public event EventHandler<(int PageIndex, PdfPoint Point)>? InverseSearchRequested;
     /// <summary>Pointer went down in a viewport: transient UI elsewhere should step aside.</summary>
     public event EventHandler? Interacted;
@@ -158,6 +159,40 @@ public sealed partial class DocumentView : UserControl
         ArrangePanes();
     }
 
+    /// <summary>Shows only the pane being read, over the whole view, with nothing floating above it.</summary>
+    public void SetPresenting(bool presenting)
+    {
+        _presenting = presenting;
+        // The pane it began with, even if the other one has become the active one meanwhile.
+        var viewport = _presented = presenting ? Tab.Active : _presented ?? Tab.Active;
+        bool primary = ReferenceEquals(viewport, Tab.Primary);
+        Border shown = primary ? PrimaryHost : SecondaryHost, hidden = primary ? SecondaryHost : PrimaryHost;
+        int span = presenting ? 2 : 1;
+        Grid.SetColumnSpan(shown, span);
+        Grid.SetRowSpan(shown, span);
+        if (presenting)
+        {
+            CloseFind();
+            HideSelectionBar();
+            HidePill();
+            viewport.ClearSelection();
+            Grid.SetColumn(shown, 0);
+            Grid.SetRow(shown, 0);
+            shown.BorderThickness = new Thickness(0);
+            hidden.Visibility = SplitSizer.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            PrimaryHost.Visibility = Visibility.Visible;
+            ArrangePanes();
+        }
+        viewport.IsPresenting = presenting;
+        if (!presenting) _presented = null;
+    }
+
+    private bool _presenting;
+    private PdfViewport? _presented;
+
     // ───────────────────────── find ─────────────────────────
 
     public void ShowFind(string? seed)
@@ -202,6 +237,7 @@ public sealed partial class DocumentView : UserControl
     private void FindOption_Click(object sender, RoutedEventArgs e)
     {
         Tab.FindMatchCase = CaseToggle.IsChecked == true;
+        Tab.FindWholeWord = WordToggle.IsChecked == true;
         Tab.FindUseRegex = RegexToggle.IsChecked == true;
         FindBox.Focus(FocusState.Programmatic);
     }
@@ -217,8 +253,7 @@ public sealed partial class DocumentView : UserControl
             case nameof(DocumentTab.FindCountText):
             case nameof(DocumentTab.FindFailed):
                 FindCount.Text = Tab.FindFailed ? Strings.NoResults : Tab.FindCountText;
-                FindCount.Foreground = (Brush)Application.Current.Resources[
-                    Tab.FindFailed ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush"];
+                FindCount.Foreground = Resource.Brush(Tab.FindFailed ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush");
                 break;
             case nameof(DocumentTab.FindQuery) when FindBox.Text != Tab.FindQuery:
                 _updatingFind = true;
@@ -234,7 +269,7 @@ public sealed partial class DocumentView : UserControl
     {
         var button = new Button
         {
-            Style = (Style)Application.Current.Resources["ChromeButton"],
+            Style = Resource.Style("ChromeButton"),
             Width = 28,
             Height = 28,
             Content = new Ellipse { Width = 14, Height = 14, Fill = new SolidColorBrush(Inks.Swatch(ink)) },
@@ -292,7 +327,7 @@ public sealed partial class DocumentView : UserControl
 
     private void Viewport_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (sender is not PdfViewport viewport) return;
+        if (sender is not PdfViewport viewport || _presenting) return;
         bool hasPoint = args.TryGetPosition(viewport, out var point);
         var menu = new MenuFlyout();
 
@@ -316,7 +351,8 @@ public sealed partial class DocumentView : UserControl
         if (viewport.HasSelection)
         {
             Add(Strings.Copy, "", () => viewport.CopySelection(), "Ctrl+C");
-            Add(Strings.Highlight, "", () => Tab.HighlightSelection(HighlightColor.Yellow), "H");
+            Add(Strings.CopyAsParagraph, "\uE8C8", () => CopyAsParagraphRequested?.Invoke(this, EventArgs.Empty), "Ctrl+Shift+C");
+            Add(Strings.Highlight, "", () => Tab.HighlightSelection(HighlightColor.Yellow), "Ctrl+H");
             Add(Strings.SearchSelection, "", () => SelectionSearch_Click(this, new RoutedEventArgs()));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
@@ -345,11 +381,11 @@ public sealed partial class DocumentView : UserControl
     private void OnViewStateChanged()
     {
         int page = Tab.CurrentPage;
+        PagePillText.Text = Tab.PageLabel;
         if (page == _pillPage) return;
         bool first = _pillPage < 0;
         _pillPage = page;
-        PagePillText.Text = Tab.PageLabel;
-        if (first) return; // do not announce the page a document simply opens on
+        if (first || _presenting) return; // do not announce the page a document simply opens on
         PagePill.IsHitTestVisible = true;
         Motion.FadeTo(PagePill, 1f, Motion.Fast);
         _pillTimer.Stop();

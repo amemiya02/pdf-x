@@ -114,7 +114,8 @@ public static partial class Program
     /// Starts a fresh copy of the app; the caller then closes this one. The mutex is given up
     /// first so the new process becomes the primary instance instead of forwarding to this one.
     /// </summary>
-    public static void Restart()
+    /// <param name="open">The documents that were open, for a window that is not in the saved session.</param>
+    public static void Restart(IReadOnlyList<string> open)
     {
         try
         {
@@ -129,7 +130,11 @@ public static partial class Program
             {
                 var start = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false };
                 // A window that opted out of single-instance must not be folded into another one.
-                if (Launch.NewWindow) start.ArgumentList.Add("--new-window");
+                if (Launch.NewWindow)
+                {
+                    start.ArgumentList.Add("--new-window");
+                    foreach (string file in open) start.ArgumentList.Add(file);
+                }
                 System.Diagnostics.Process.Start(start)?.Dispose();
             }
         }

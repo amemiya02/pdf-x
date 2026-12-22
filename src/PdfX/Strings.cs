@@ -112,6 +112,14 @@ public static class Strings
     public static string ShowInExplorer => T("Show in File Explorer", "在文件资源管理器中显示");
     public static string CopyPath => T("Copy path", "复制路径");
     public static string CloseOtherTabs => T("Close other tabs", "关闭其他标签页");
+    public static string ReopenClosedTab => T("Reopen closed tab", "重新打开关闭的标签页");
+    public static string Print => T("Print…", "打印…");
+    public static string SaveCopy => T("Save a copy…", "保存副本…");
+    public static string Properties => T("Document properties", "文档属性");
+    public static string Settings => T("Settings", "设置");
+    public static string RotateRight => T("Rotate right", "向右旋转");
+    public static string RotateLeft => T("Rotate left", "向左旋转");
+    public static string Present => T("Present", "放映");
 
     // Zoom
     public static string FitWidth => T("Fit width", "适合宽度");
@@ -125,6 +133,7 @@ public static class Strings
     public static string NoOutline => T("This document has no table of contents.", "此文档没有目录。");
     public static string NoHighlights => T("Select text, then press Ctrl+H to highlight it.", "选中文字后按 Ctrl+H 即可高亮。");
     public static string NoResults => T("No results", "无结果");
+    public static string DetachedHighlight => T("No longer in this version of the document", "此版本的文档中已没有这段文字");
     public static string Searching => T("Searching…", "正在搜索…");
     public static string Page => T("Page", "第");
     public static string PageSuffix => T("", " 页");
@@ -132,6 +141,7 @@ public static class Strings
     // Find
     public static string FindPlaceholder => T("Find in document", "在文档中查找");
     public static string MatchCase => T("Match case", "区分大小写");
+    public static string WholeWord => T("Whole words", "全字匹配");
     public static string UseRegex => T("Regular expression", "正则表达式");
     public static string Previous => T("Previous", "上一个");
     public static string Next => T("Next", "下一个");
@@ -139,7 +149,9 @@ public static class Strings
 
     // Selection / highlights
     public static string Copy => T("Copy", "复制");
+    public static string CopyAsParagraph => T("Copy without line breaks", "复制为一段（去除换行）");
     public static string Highlight => T("Highlight", "高亮");
+    public static string HighlightSelection => T("Highlight the selection", "高亮选中文字");
     public static string AddNote => T("Add note", "添加批注");
     public static string EditNote => T("Edit note", "编辑批注");
     public static string NotePlaceholder => T("Note — $LaTeX$ is kept as written", "批注，$LaTeX$ 原样保留");
@@ -166,9 +178,6 @@ public static class Strings
     public static string HintShortcuts => T("See every shortcut", "查看全部快捷键");
     public static string Today => T("Today", "今天");
     public static string Yesterday => T("Yesterday", "昨天");
-    public static string PageProgress(int page, int count) => count <= 0
-        ? PageNumber(page)
-        : IsChinese ? $"第 {page} / {count} 页" : $"Page {page} of {count}";
     public static string DropToOpen => T("Drop to open", "松开以打开");
 
     // Language
@@ -185,6 +194,111 @@ public static class Strings
         "新的语言会在 pdf-x 下次启动时生效。");
     public static string RestartNow => T("Restart now", "立即重启");
     public static string Later => T("Later", "稍后");
+
+    // Files that change on disk
+    public static string ReloadedFormat => T("{0} changed and was reloaded", "{0} 已更改，并已重新加载");
+    public static string ReloadedDetachedFormat(int count) => IsChinese
+        ? $"文档已重新加载，有 {count} 处高亮的原文已不存在"
+        : count == 1 ? "Reloaded. One highlighted passage is no longer in the document"
+                     : $"Reloaded. {count} highlighted passages are no longer in the document";
+
+    // Print
+    public static string PrintTitleFormat => T("Print {0}", "打印 {0}");
+    public static string PrintAction => T("Print", "打印");
+    public static string Printer => T("Printer", "打印机");
+    public static string PrinterPreferences => T("Printer preferences…", "打印机首选项…");
+    public static string Copies => T("Copies", "份数");
+    public static string PagesToPrint => T("Pages", "页面");
+    public static string PagesAll => T("All", "全部");
+    /// <param name="label">What the document calls the page, which may be another number.</param>
+    public static string PagesCurrent(int number, string label) => label == number.ToString()
+        ? string.Format(T("This page ({0})", "当前页（{0}）"), number)
+        : string.Format(T("This page ({0} of the file, printed as “{1}”)", "当前页（文件第 {0} 页，标为“{1}”）"), number, label);
+    public static string PagesRange => T("Choose pages", "指定页面");
+    public static string PagesRangeHint => T("For example 1-5, 8, 11-", "例如 1-5, 8, 11-");
+    public static string PagesRangeInvalid(int count) => IsChinese ? $"请输入 1 到 {count} 之间的页码" : $"Enter pages between 1 and {count}";
+    public static string TwoSided => T("Two-sided", "双面打印");
+    public static string TwoSidedOff => T("One side", "单面");
+    public static string TwoSidedLong => T("Both sides, flip on long edge", "双面，沿长边翻转");
+    public static string TwoSidedShort => T("Both sides, flip on short edge", "双面，沿短边翻转");
+    public static string PrintScale => T("Size", "大小");
+    public static string PrintScaleShrink => T("Shrink oversized pages", "仅缩小超出纸张的页面");
+    public static string PrintScaleFit => T("Fit to paper", "适合纸张");
+    public static string PrintScaleActual => T("Actual size", "实际大小");
+    public static string NoPrinters => T("No printer is installed", "没有安装打印机");
+    public static string PrintNotAllowed => T("The author of this document does not allow printing", "此文档的作者不允许打印");
+    public static string PrintingFormat => T("Printing page {0} of {1}", "正在打印第 {0} 页，共 {1} 页");
+    public static string PrintedFormat => T("{0} was sent to {1}", "{0} 已发送到 {1}");
+    public static string PrintFailed => T("The printer did not accept the document", "打印机未接受此文档");
+    public static string PrintCancelled => T("Printing cancelled", "已取消打印");
+    public static string PrintedSuffix => T(" - printed", " - 打印");
+    public static string PrinterFile => T("Printer file", "打印机文件");
+
+    // Closing while something is being printed or saved
+    public static string JobRunning => T("Please wait until the current job is done", "请等待当前任务完成");
+    public static string CloseLaterTitle => T("Still working", "任务尚未完成");
+    public static string CloseLaterBody => T(
+        "A document is being printed or saved. Closing pdf-x now would cut it short.",
+        "正在打印或保存文档，现在关闭 pdf-x 会使其中断。");
+    public static string CloseLater => T("Close when done", "完成后关闭");
+    public static string KeepOpen => T("Keep open", "不关闭");
+    public static string FinishingJob => T("pdf-x will close when this is done", "完成后 pdf-x 会自动关闭");
+
+    // Save a copy
+    public static string SaveCopyTitle => T("Save a copy", "保存副本");
+    public static string IncludeHighlights => T("Include highlights and notes", "包含高亮与批注");
+    public static string IncludeHighlightsHint => T(
+        "They are written as standard PDF annotations, which other readers can show and edit.",
+        "会写成标准的 PDF 注释，其他阅读器也能显示和编辑。");
+    public static string ChooseLocation => T("Choose location…", "选择位置…");
+    public static string SavingCopy => T("Saving a copy…", "正在保存副本…");
+    public static string SavedFormat => T("Saved {0}", "已保存 {0}");
+    public static string SaveFailedFormat => T("Couldn’t save {0}", "无法保存 {0}");
+    public static string SaveOverOpenFile => T("That PDF is open in pdf-x. Choose another name.", "这个 PDF 正在 pdf-x 中打开，请换一个名称。");
+    public static string CopySuffix => T(" - copy", " - 副本");
+
+    // Properties
+    public static string PropFile => T("File", "文件");
+    public static string PropSize => T("Size", "大小");
+    public static string PropTitle => T("Title", "标题");
+    public static string PropAuthor => T("Author", "作者");
+    public static string PropSubject => T("Subject", "主题");
+    public static string PropKeywords => T("Keywords", "关键词");
+    public static string PropCreated => T("Created", "创建时间");
+    public static string PropModified => T("Modified", "修改时间");
+    public static string PropCreator => T("Made with", "创建程序");
+    public static string PropProducer => T("PDF producer", "PDF 生成程序");
+    public static string PropVersion => T("PDF version", "PDF 版本");
+    public static string PropPages => T("Pages", "页数");
+    public static string PropPageSize => T("Page size", "页面尺寸");
+    public static string PropSecurity => T("Security", "安全性");
+    public static string PropSecurityNone => T("None", "无");
+    public static string PropSecurityEncrypted => T("Encrypted", "已加密");
+    public static string PropSecurityNoPrint => T("Encrypted, printing not allowed", "已加密，不允许打印");
+    public static string PropMixedSizes => T("{0}, and other sizes", "{0}，以及其他尺寸");
+
+    // Settings
+    public static string SettingsAppearance => T("Appearance", "外观");
+    public static string SettingsReading => T("Reading", "阅读");
+    public static string SettingsFiles => T("Files", "文件");
+    public static string SettingsWindows => T("Windows", "Windows");
+    public static string SettingTheme => T("App theme", "应用主题");
+    public static string SettingNightFollows => T("Night paper when the app is dark", "深色外观时使用夜间纸张");
+    public static string SettingDefaultZoom => T("Zoom for new documents", "新文档的缩放");
+    public static string SettingSmoothScrolling => T("Smooth scrolling", "平滑滚动");
+    public static string SettingRestoreSession => T("Reopen documents when pdf-x starts", "启动时重新打开上次的文档");
+    public static string SettingReload => T("Reload a document when its file changes", "文件更改时自动重新加载");
+    public static string SettingPrintSize => T("Size when printing", "打印时的大小");
+    public static string SettingEditor => T("Editor for LaTeX source (SyncTeX)", "LaTeX 源码编辑器（SyncTeX）");
+    public static string SettingEditorHint => T("%f is the file, %l the line, %c the column", "%f 为文件，%l 为行，%c 为列");
+    public static string SettingDefaultApp => T("Open PDF files with pdf-x", "用 pdf-x 打开 PDF 文件");
+    public static string SettingDefaultAppHint => T(
+        "Adds pdf-x to the list in Windows Settings, where you choose the default app.",
+        "把 pdf-x 加入 Windows 设置中的列表，再由你在那里选择默认应用。");
+    public static string SettingDefaultAppChoose => T("Choose in Windows…", "在 Windows 中选择…");
+    public static string SettingDefaultAppRemove => T("Remove pdf-x from Windows", "从 Windows 中移除 pdf-x");
+    public static string SettingDefaultAppRemoved => T("pdf-x was removed from the list of PDF apps", "已从 PDF 应用列表中移除 pdf-x");
+    public static string SettingDefaultAppFailed => T("Windows did not accept the change", "Windows 未接受此更改");
 
     // Palette
     public static string PalettePlaceholder => T("Search commands, files, contents, or type a page number", "搜索命令、文件、目录，或输入页码");
@@ -205,6 +319,13 @@ public static class Strings
     public static string CopiedPath => T("Path copied", "已复制路径");
     public static string MarkSetFormat => T("Mark {0} set", "已设置标记 {0}");
     public static string MarkMissingFormat => T("No mark {0}", "没有标记 {0}");
+    public static string NotesNotReady => T("The notes of this document are still being read. Try again in a moment.", "正在读取此文档的批注，请稍后再试。");
+    public static string SavingKeepsFailing => T("Your notes and settings can’t be saved at the moment. pdf-x keeps trying.", "暂时无法保存批注和设置，pdf-x 会继续重试。");
+    public static string EarlierNotesKeptFormat => T(
+        "{0} has changed too much to carry over the notes on its earlier version. They are kept with that version.",
+        "{0} 改动过大，无法沿用旧版本上的批注。这些批注仍随旧版本保留。");
+    public static string HighlightGone => T("This highlight no longer exists", "此高亮已不存在");
+    public static string CopyFailed => T("Couldn’t copy: another app is using the clipboard", "无法复制：剪贴板正被其他应用占用");
     public static string NothingSelected => T("Select some text first", "请先选中文字");
     public static string NoLinksVisible => T("No links on screen", "当前画面没有链接");
     public static string ExportedFormat => T("Exported to {0}", "已导出到 {0}");
@@ -268,6 +389,7 @@ public static class Strings
         ("J / K", T("Next / previous page", "下一页 / 上一页")),
         ("gg / G", T("First / last page", "第一页 / 最后一页")),
         ("12G", T("Go to page 12", "跳转到第 12 页")),
+        ("h / l", T("Pan left / right when the page is wider than the window", "页面宽于窗口时向左 / 向右平移")),
         ("+ / -", T("Zoom in / out", "放大 / 缩小")),
         ("a / s", T("Fit page / fit width", "适合页面 / 适合宽度")),
         ("/", T("Find", "查找")),
@@ -284,11 +406,14 @@ public static class Strings
         ("Esc", T("Cancel pending keys, close hints and previews", "取消未完成的按键，关闭提示与预览")),
     ];
 
+    public static string GoToFilePageFormat => T("Go to page {0} of the file", "跳转到文件的第 {0} 页");
+    /// <summary>"iv  ·  4 / 107": the page's printed name, then where it is in the file.</summary>
+    public static string LabelledPage(string label, string position) => $"{label}  ·  {position}";
+    public static string PageNamed(string label) => IsChinese ? $"第 {label} 页" : $"Page {label}";
     public static string PageOf(int page, int count) => $"{page} / {count}";
     /// <summary>"4 / 107", or "4–5 / 107" when a spread shows two pages.</summary>
     public static string PageOf(int page, int count, int lastPage) =>
         lastPage > page ? $"{page}–{lastPage} / {count}" : PageOf(page, count);
-    public static string PageNumber(int page) => IsChinese ? $"第 {page} 页" : $"Page {page}";
     public static string ResultCount(int count, bool capped) =>
         IsChinese ? $"{count}{(capped ? "+" : "")} 个结果" : count == 1 ? "1 result" : $"{count}{(capped ? "+" : "")} results";
     public static string MatchPosition(int index, int count) => count == 0 ? "" : $"{index} / {count}";

@@ -70,6 +70,17 @@ public enum DefaultZoomMode
     ActualSize,
 }
 
+/// <summary>How a page is sized on the paper when printing.</summary>
+public enum PrintSize
+{
+    /// <summary>Actual size, but larger pages are shrunk to the printable area.</summary>
+    ShrinkToFit,
+    /// <summary>Shrunk or enlarged to fill the printable area.</summary>
+    Fit,
+    /// <summary>100 %, even if the edges are cut off.</summary>
+    ActualSize,
+}
+
 /// <summary>
 /// User preferences. Instances returned by <see cref="SettingsStore.Current"/> are snapshots:
 /// treat them as read-only and change settings through <see cref="SettingsStore.Update"/>.
@@ -150,6 +161,12 @@ public sealed class AppSettings : IVersionedDocument
     /// <summary>Zoom for newly opened documents.</summary>
     public DefaultZoomMode DefaultZoom { get; set; } = DefaultZoomMode.FitWidth;
 
+    /// <summary>Size of printed pages, as last chosen.</summary>
+    public PrintSize PrintSize { get; set; } = PrintSize.ShrinkToFit;
+
+    /// <summary>Reload an open document when its file changes on disk.</summary>
+    public bool ReloadChangedFiles { get; set; } = true;
+
     /// <summary>Returns a member-wise copy.</summary>
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
 
@@ -164,6 +181,7 @@ public sealed class AppSettings : IVersionedDocument
         if (!Enum.IsDefined(PageAppearance)) PageAppearance = PaperTone.Original;
         if (!Enum.IsDefined(SidebarPanel)) SidebarPanel = SidebarPanel.Thumbnails;
         if (!Enum.IsDefined(DefaultZoom)) DefaultZoom = DefaultZoomMode.FitWidth;
+        if (!Enum.IsDefined(PrintSize)) PrintSize = PrintSize.ShrinkToFit;
         if (string.IsNullOrWhiteSpace(EditorCommand)) EditorCommand = DefaultEditorCommand;
     }
 }

@@ -138,7 +138,7 @@ public sealed partial class MainWindow
         panel.Children.Add(new TextBlock
         {
             Text = string.Format(Strings.UpdateCurrentFormat, CurrentVersion.ToString(3)),
-            Style = (Style)Application.Current.Resources["CaptionText"],
+            Style = Resource.Style("CaptionText"),
         });
 
         string notes = PlainNotes(update.Notes);
@@ -158,7 +158,7 @@ public sealed partial class MainWindow
             {
                 Text = update.Package is null ? Strings.UpdateNoPackage : Strings.UpdateNotWritable,
                 TextWrapping = TextWrapping.Wrap,
-                Style = (Style)Application.Current.Resources["CaptionText"],
+                Style = Resource.Style("CaptionText"),
             });
         }
         panel.Children.Add(new HyperlinkButton
@@ -177,6 +177,7 @@ public sealed partial class MainWindow
     private async Task InstallUpdateAsync(UpdateInfo update, UpdatePackage package, string appDirectory)
     {
         if (_installingUpdate) return;
+        if (_outputBusy) { Notify(Strings.JobRunning); return; } // it ends with a restart
         _installingUpdate = true;
 
         var status = new TextBlock { Text = string.Format(Strings.DownloadingFormat, 0) };

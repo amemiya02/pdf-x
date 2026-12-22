@@ -5,30 +5,47 @@ using PdfX.Viewer;
 
 namespace PdfX.ViewModels;
 
+// Lists announce an item to a screen reader by its ToString().
+
 /// <summary>A table-of-contents entry.</summary>
-public sealed partial class OutlineItem(OutlineNode node, int depth) : ObservableObject
+public sealed partial class OutlineItem(OutlineNode node, int depth, Func<int, string> pageLabel) : ObservableObject
 {
     public string Title { get; } = string.IsNullOrWhiteSpace(node.Title) ? "—" : node.Title.Trim();
     public PdfDestination? Destination { get; } = node.Destination;
     public int PageIndex { get; } = node.Destination?.PageIndex ?? -1;
-    public string PageText { get; } = node.Destination is { } d ? (d.PageIndex + 1).ToString() : "";
+    public string PageText { get; } = node.Destination is { } d ? pageLabel(d.PageIndex) : "";
     public int Depth { get; } = depth;
-    public IReadOnlyList<OutlineItem> Children { get; } = Build(node.Children, depth + 1);
+    public IReadOnlyList<OutlineItem> Children { get; } = Build(node.Children, pageLabel, depth + 1);
+    public override string ToString() => PageText.Length > 0 ? $"{Title}, {Strings.PageNamed(PageText)}" : Title;
 
     [ObservableProperty]
     public partial bool IsExpanded { get; set; } = depth == 0 && node.Children.Count is > 0 and <= 12;
 
-    public static IReadOnlyList<OutlineItem> Build(IReadOnlyList<OutlineNode> nodes, int depth = 0)
+    public static IReadOnlyList<OutlineItem> Build(IReadOnlyList<OutlineNode> nodes, Func<int, string> pageLabel, int depth = 0)
     {
         if (nodes.Count == 0) return [];
         var items = new OutlineItem[nodes.Count];
-        for (int i = 0; i < items.Length; i++) items[i] = new OutlineItem(nodes[i], depth);
+        for (int i = 0; i < items.Length; i++) items[i] = new OutlineItem(nodes[i], depth, pageLabel);
         return items;
+    }
+
+    /// <summary>Opens the branches of a rebuilt outline that were open in the one it replaces.</summary>
+    public static void KeepExpansion(IReadOnlyList<OutlineItem> before, IReadOnlyList<OutlineItem> after)
+    {
+        if (before.Count == 0 || after.Count == 0) return;
+        var known = new Dictionary<string, OutlineItem>(before.Count);
+        foreach (var item in before) known.TryAdd(item.Title, item);
+        foreach (var item in after)
+        {
+            if (!known.TryGetValue(item.Title, out var same)) continue;
+            item.IsExpanded = same.IsExpanded;
+            KeepExpansion(same.Children, item.Children);
+        }
     }
 }
 
 /// <summary>One page in the thumbnail grid. The bitmap is rendered only while the cell is realized.</summary>
-public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSize size) : ObservableObject
+public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSize size, PageRotation rotation) : ObservableObject
 {
     public double CellWidth => 104;
     private const double MaxPageWidth = 88;
@@ -38,10 +55,11 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
     private bool _requested;
 
     public int PageIndex { get; } = pageIndex;
-    public string Label { get; } = (pageIndex + 1).ToString();
+    [ObservableProperty] public partial string Label { get; set; } = tab.LabelOf(pageIndex);
+    public override string ToString() => Strings.PageNamed(Label);
     public double CellHeight => MaxPageHeight + 24 + 10;
-    public double PageWidth { get; } = Fit(size).Width;
-    public double PageHeight { get; } = Fit(size).Height;
+    public double PageWidth { get; } = Fit(size, rotation).Width;
+    public double PageHeight { get; } = Fit(size, rotation).Height;
 
     [ObservableProperty]
     public partial ImageSource? Image { get; set; }
@@ -50,8 +68,9 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
     [ObservableProperty]
     public partial bool IsCurrent { get; set; }
 
-    private static (double Width, double Height) Fit(PdfSize s)
+    private static (double Width, double Height) Fit(PdfSize s, PageRotation rotation)
     {
+        if (rotation is PageRotation.Quarter or PageRotation.ThreeQuarter) s = new PdfSize(s.Height, s.Width);
         if (s.Width <= 0 || s.Height <= 0) return (MaxPageWidth, MaxPageHeight);
         var k = Math.Min(MaxPageWidth / s.Width, MaxPageHeight / s.Height);
         return (Math.Round(s.Width * k), Math.Round(s.Height * k));
@@ -65,7 +84,7 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
         try
         {
             var px = Math.Max(48, (int)Math.Ceiling(PageWidth * rasterScale));
-            var image = await PageThumbnails.RenderAsync(tab.Document, PageIndex, px, cts.Token);
+            var image = await PageThumbnails.RenderAsync(tab.Document, PageIndex, px, rotation, cts.Token);
             // A recycled-then-realized cell has a newer request in flight; this one is stale.
             if (image is not null && ReferenceEquals(_cts, cts)) Image = image;
         }
@@ -86,14 +105,21 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
 
 public sealed partial class HighlightItem : ObservableObject
 {
-    public HighlightItem(Highlight model) => Apply(model);
+    public HighlightItem(Highlight model, string pageLabel)
+    {
+        PageText = Strings.PageNamed(pageLabel);
+        Apply(model);
+    }
 
     public Highlight Model { get; private set; } = null!;
     public string Id => Model.Id;
     public int PageIndex => Model.PageIndex;
     public string Quote { get; private set; } = "";
-    public string PageText => Strings.PageNumber(Model.PageIndex + 1);
+    /// <summary>The passage is no longer in the document: kept here with its note, but not drawn on a page.</summary>
+    public bool IsDetached => Model.Detached;
+    public override string ToString() => string.Join(", ", new[] { Quote, Note, IsDetached ? Strings.DetachedHighlight : PageText }.Where(s => s.Length > 0));
 
+    [ObservableProperty] public partial string PageText { get; set; }
     [ObservableProperty] public partial Brush? Swatch { get; set; }
     [ObservableProperty] public partial string Note { get; set; } = "";
     [ObservableProperty] public partial bool HasNote { get; set; }
@@ -108,13 +134,14 @@ public sealed partial class HighlightItem : ObservableObject
     }
 }
 
-public sealed class SearchHitItem(SearchHit hit)
+public sealed class SearchHitItem(SearchHit hit, string pageLabel)
 {
     public SearchHit Hit { get; } = hit;
     public string Before { get; } = hit.Snippet[..Math.Clamp(hit.SnippetMatchStart, 0, hit.Snippet.Length)];
     public string Match { get; } = Slice(hit.Snippet, hit.SnippetMatchStart, hit.SnippetMatchLength);
     public string After { get; } = Slice(hit.Snippet, hit.SnippetMatchStart + hit.SnippetMatchLength, int.MaxValue);
-    public string PageText { get; } = (hit.PageIndex + 1).ToString();
+    public string PageText { get; } = pageLabel;
+    public override string ToString() => $"{Before}{Match}{After}, {Strings.PageNamed(PageText)}";
 
     private static string Slice(string s, int start, int length)
     {
@@ -146,6 +173,7 @@ public sealed partial class RecentItem : ObservableObject
     public string FilePath { get; }
     public string Name { get; }
     public string Detail { get; }
+    public override string ToString() => $"{Name}, {Detail}";
 
     // Until the cover arrives the tile holds an A4-shaped blank, so the shelf does not jump.
     [ObservableProperty] public partial double CoverWidth { get; set; } = Math.Round(MaxCoverHeight / 1.4142);
@@ -201,6 +229,7 @@ public sealed class PaletteItem
     public bool IsHeader => Invoke is null;
     public bool IsCommand => Invoke is not null;
     public bool HasShortcut => Shortcut.Length > 0;
+    public override string ToString() => string.Join(", ", new[] { Title, Detail, Shortcut }.Where(s => s.Length > 0));
 
     public static PaletteItem Section(string title) => new() { Title = title };
 }

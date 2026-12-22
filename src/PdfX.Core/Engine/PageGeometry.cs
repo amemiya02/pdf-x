@@ -59,6 +59,14 @@ internal readonly struct PageGeometry
     public PdfPoint ToTopLeft(double x, double y) =>
         new((float)(_a * x + _c * y + _e), (float)(_b * x + _d * y + _f));
 
+    /// <summary>The inverse of <see cref="ToTopLeft(double, double)"/>, for writing back into the file.</summary>
+    public (float X, float Y) ToUserSpace(double x, double y)
+    {
+        double det = _a * _d - _b * _c;
+        double dx = x - _e, dy = y - _f;
+        return ((float)((_d * dx - _c * dy) / det), (float)((_a * dy - _b * dx) / det));
+    }
+
     /// <summary>Converts a user-space rectangle given by two opposite corners.</summary>
     public PdfRect ToTopLeft(double left, double top, double right, double bottom)
     {

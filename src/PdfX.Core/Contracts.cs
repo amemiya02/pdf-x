@@ -38,9 +38,49 @@ public enum RenderPriority { Visible = 0, Secondary = 1, Prefetch = 2, Thumbnail
 
 /// <summary>
 /// One raster request. <paramref name="Scale"/> is device pixels per PDF point. X/Y/Width/Height
-/// are a device-pixel rectangle inside the page scaled by <paramref name="Scale"/>.
+/// are a device-pixel rectangle inside the page scaled by <paramref name="Scale"/> and then turned
+/// by <paramref name="Rotation"/>.
 /// </summary>
-public readonly record struct TileRequest(int PageIndex, float Scale, int X, int Y, int Width, int Height);
+public readonly record struct TileRequest(int PageIndex, float Scale, int X, int Y, int Width, int Height,
+    PageRotation Rotation = PageRotation.None);
+
+/// <summary>How far the reader has turned the pages, clockwise, on top of the page's own /Rotate.</summary>
+public enum PageRotation { None = 0, Quarter = 1, Half = 2, ThreeQuarter = 3 }
+
+/// <summary>
+/// A passage remembered from an earlier revision of a document. Before/After are the characters
+/// around it, which tell two occurrences of the same words apart. NearbyOnly is for a passage that
+/// was lost before: alone it is not worth reading the whole document again.
+/// </summary>
+public sealed record TextAnchor(int PageIndex, int CharIndex, string Text, string? Before = null, string? After = null, bool NearbyOnly = false);
+
+/// <summary>Where a <see cref="TextAnchor"/> is now. Rects are one per visual line.</summary>
+public sealed record TextLocation(int PageIndex, int CharIndex, int Length, string Text, IReadOnlyList<PdfRect> Rects);
+
+/// <summary>A highlight to be written into a saved copy as a standard PDF annotation.</summary>
+/// <param name="PageIndex">0-based page index.</param>
+/// <param name="Rects">One rectangle per visual line.</param>
+/// <param name="Rgb">Colour as 0xRRGGBB.</param>
+/// <param name="Note">Comment text, if any.</param>
+public sealed record HighlightAnnotation(int PageIndex, IReadOnlyList<PdfRect> Rects, uint Rgb, string? Note = null);
+
+/// <summary>What the file says about itself. Text entries are null when absent or blank.</summary>
+public sealed record DocumentProperties
+{
+    public string? Title { get; init; }
+    public string? Author { get; init; }
+    public string? Subject { get; init; }
+    public string? Keywords { get; init; }
+    public string? Creator { get; init; }
+    public string? Producer { get; init; }
+    public DateTimeOffset? Created { get; init; }
+    public DateTimeOffset? Modified { get; init; }
+    /// <summary>For example "1.7", or null when unknown.</summary>
+    public string? PdfVersion { get; init; }
+    public long FileLength { get; init; }
+    public bool IsEncrypted { get; init; }
+    public bool CanPrint { get; init; }
+}
 
 public sealed record SearchQuery(string Pattern, bool MatchCase = false, bool UseRegex = false, bool WholeWord = false);
 
@@ -64,3 +104,6 @@ public sealed class PdfPasswordRequiredException(bool wrongPassword)
 {
     public bool WrongPassword { get; } = wrongPassword;
 }
+
+/// <summary>The open file was rewritten in place, so what is on screen can no longer be read from it. Open it again.</summary>
+public sealed class PdfFileChangedException() : PdfLoadException("The file has changed since it was opened.");

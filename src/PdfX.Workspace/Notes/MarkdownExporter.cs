@@ -11,6 +11,7 @@ public static class MarkdownExporter
     /// <c>&gt;</c> blockquote of its text with whitespace collapsed and end-of-line hyphenation joined; non-yellow
     /// colours add a trailing <c>#colour</c> tag to the quote. The note follows verbatim (so <c>$...$</c> survives).
     /// Within a page highlights are ordered by character index, then position, then creation time, then id.
+    /// Detached highlights (<see cref="Highlight.Detached"/>) come last, in a section of their own.
     /// </summary>
     public static string Export(DocumentNotes notes, string documentTitle)
     {
@@ -23,7 +24,8 @@ public static class MarkdownExporter
         sb.Append("# ").Append(title).Append('\n');
 
         var ordered = (notes.Highlights ?? [])
-            .OrderBy(h => h.PageIndex)
+            .OrderBy(h => h.Detached)
+            .ThenBy(h => h.PageIndex)
             .ThenBy(h => h.CharIndex)
             .ThenBy(h => h.Rects.Count > 0 ? h.Rects[0].Y : 0f)
             .ThenBy(h => h.Rects.Count > 0 ? h.Rects[0].X : 0f)
@@ -37,13 +39,15 @@ public static class MarkdownExporter
             return sb.ToString();
         }
 
-        int currentPage = int.MinValue;
+        string currentHeading = "";
         foreach (var h in ordered)
         {
-            if (h.PageIndex != currentPage)
+            // The page of a detached highlight belongs to an earlier revision, so it is not given.
+            string heading = h.Detached ? "No longer in the document" : $"Page {h.PageIndex + 1}";
+            if (heading != currentHeading)
             {
-                currentPage = h.PageIndex;
-                sb.Append("\n## Page ").Append(currentPage + 1).Append('\n');
+                currentHeading = heading;
+                sb.Append("\n## ").Append(heading).Append('\n');
             }
             sb.Append('\n');
 
@@ -73,7 +77,7 @@ public static class MarkdownExporter
     {
         if (string.IsNullOrEmpty(text)) return "";
         var sb = new StringBuilder(text.Length);
-        bool pendingSpace = false;
+        bool pendingSpace = false, lineBreak = false;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
@@ -101,17 +105,35 @@ public static class MarkdownExporter
             if (char.IsWhiteSpace(c))
             {
                 pendingSpace = sb.Length > 0;
+                lineBreak |= c is '\r' or '\n';
                 continue;
             }
             if (pendingSpace)
             {
-                sb.Append(' ');
+                if (!lineBreak || !JoinsWithoutSpace(LastCodePoint(sb), CodePointAt(text, i))) sb.Append(' ');
                 pendingSpace = false;
             }
+            lineBreak = false;
             sb.Append(c);
         }
         return sb.ToString();
     }
+
+    /// <summary>Chinese and Japanese put no space where a line wraps; Korean does.</summary>
+    private static bool JoinsWithoutSpace(int before, int after) =>
+        IsWide(before) && IsWide(after) || IsWidePunctuation(before) || IsWidePunctuation(after);
+
+    // Beyond the basic plane only two planes are ideographs; mathematical letters and emoji are there as well.
+    private static bool IsWide(int c) =>
+        c is >= '\u3040' and <= '\u30FF' or >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF' or >= '\uF900' and <= '\uFAFF'
+            or >= 0x20000 and <= 0x3FFFF;
+
+    private static int CodePointAt(string s, int i) => i + 1 < s.Length && char.IsSurrogatePair(s[i], s[i + 1]) ? char.ConvertToUtf32(s[i], s[i + 1]) : s[i];
+
+    private static int LastCodePoint(StringBuilder sb) =>
+        sb.Length > 1 && char.IsSurrogatePair(sb[^2], sb[^1]) ? char.ConvertToUtf32(sb[^2], sb[^1]) : sb[^1];
+
+    private static bool IsWidePunctuation(int c) => c is >= '\u3001' and <= '\u303F' or >= '\uFF01' and <= '\uFF0F' or '\uFF1A' or '\uFF1B' or '\uFF1F';
 
     private static string NormalizeNote(string? note)
     {

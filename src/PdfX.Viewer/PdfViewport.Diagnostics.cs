@@ -13,7 +13,7 @@ public sealed partial class PdfViewport
         var c = CultureInfo.InvariantCulture;
         return string.Create(c,
             $"zoom={Zoom:0.###} mode={_zoomMode} page={CurrentPage}/{PageCount} scaleKey={_scaleKey} canvasDpi={_canvas.Dpi:0.##} dpiScale={_canvas.DpiScale:0.####} rasterScale={_rasterizationScale:0.##} " +
-            $"pending={_pending.Count} failed={_failed.Count} cache={TileCache.Count} ({TileCache.UsedBytes / 1048576.0:0.0} MB) recentScales={_recentScales.Count} " +
+            $"pending={_pending.Count} failed={_failed.Count} cache={TileCache.Count} ({TileCache.UsedBytes / 1048576.0:0.0} MB) recentScales={_recentScales.Count} held={_heldTiles.Count} moving={_settling || _scrollAnim || _zoomAnim} " +
             $"offset=({_sv.HorizontalOffset:0.#},{_sv.VerticalOffset:0.#}) viewport=({ViewportWidth:0.#}x{ViewportHeight:0.#}) layout=({_layout.Width:0.#}x{_layout.Height:0.#})");
     }
 

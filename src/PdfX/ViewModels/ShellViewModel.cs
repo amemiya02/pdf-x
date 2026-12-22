@@ -22,6 +22,7 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly IShellHost _host;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private readonly Dictionary<string, Task<DocumentTab?>> _opening = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Stack<(TabState State, int Index)> _closedTabs = [];
     private DocumentTab? _observed;
 
     public ShellViewModel(IShellHost host)
@@ -45,6 +46,10 @@ public sealed partial class ShellViewModel : ObservableObject
 
     public ObservableCollection<DocumentTab> Tabs { get; } = [];
     public ObservableCollection<RecentItem> Recent { get; } = [];
+    public bool HasClosedTabs => _closedTabs.Count > 0;
+    /// <summary>Tabs of the previous session are still being opened: what is open now is not the whole picture.</summary>
+    public bool IsRestoring { get; private set; }
+    private SessionState? _restoring;
 
     [ObservableProperty] public partial DocumentTab? ActiveTab { get; set; }
     [ObservableProperty] public partial bool HasDocument { get; set; }
@@ -140,7 +145,8 @@ public sealed partial class ShellViewModel : ObservableObject
     }
 
     /// <param name="startPage">0-based page to open at (a command-line <c>--page</c>); wins over the remembered position.</param>
-    public async Task<DocumentTab?> OpenAsync(string path, bool activate = true, TabState? restore = null, int? startPage = null)
+    /// <param name="index">Where to put the tab; at the end when null.</param>
+    public async Task<DocumentTab?> OpenAsync(string path, bool activate = true, TabState? restore = null, int? startPage = null, int? index = null)
     {
         string full;
         try { full = Path.GetFullPath(path); }
@@ -164,13 +170,13 @@ public sealed partial class ShellViewModel : ObservableObject
             return same;
         }
 
-        var opening = OpenCoreAsync(full, activate, restore, startPage);
+        var opening = OpenCoreAsync(full, activate, restore, startPage, index);
         _opening[full] = opening;
         try { return await opening; }
         finally { _opening.Remove(full); }
     }
 
-    private async Task<DocumentTab?> OpenCoreAsync(string full, bool activate, TabState? restore, int? startPage)
+    private async Task<DocumentTab?> OpenCoreAsync(string full, bool activate, TabState? restore, int? startPage, int? index)
     {
         if (!File.Exists(full))
         {
@@ -195,9 +201,12 @@ public sealed partial class ShellViewModel : ObservableObject
                 if (password is null) return null;
                 wrong = true;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 _host.Notify(string.Format(Strings.OpenFailedFormat, Path.GetFileName(full)));
+                // Only for the moment, being locked or half written: it stays in the session for next time.
+                if (restore is not null && IsRestoring && (ex.InnerException is IOException || !await Task.Run(() => DocumentWatcher.IsComplete(full))))
+                    _unopened.Add(restore);
                 return null;
             }
         }
@@ -205,14 +214,20 @@ public sealed partial class ShellViewModel : ObservableObject
         var tab = await DocumentTab.CreateAsync(this, document);
         // Exactly one initial view is handed to the viewport: a second one racing the first
         // layout is how a requested page used to lose to the remembered position.
+        // Asked for by name, but also open last time: it comes back as it was, split view and all.
+        if (startPage is null) restore ??= _restoring?.Tabs.Find(t => string.Equals(t.FilePath, full, StringComparison.OrdinalIgnoreCase));
+        bool known = Services.Recent.TryGetPosition(full, out var p);
+        if (known && restore is null) tab.SetRotation((PageRotation)(p!.Rotation & 3));
         if (restore is not null) tab.RestoreState(restore);
         else if (startPage is { } page && tab.PageCount > 0)
             tab.Primary.RestoreAnchor(new ViewAnchor(Math.Clamp(page, 0, tab.PageCount - 1), 0, 0, 1.0, ZoomMode.FitWidth));
-        else if (Services.Recent.TryGetPosition(full, out var p))
-            tab.Primary.RestoreAnchor(new ViewAnchor(p.PageIndex, p.X, p.Y, p.Zoom, (ZoomMode)(int)p.ZoomMode));
+        else if (known)
+            tab.Primary.RestoreAnchor(new ViewAnchor(p!.PageIndex, p.X, p.Y, p.Zoom, (ZoomMode)(int)p.ZoomMode));
         else ApplyDefaultZoom(tab.Primary);
 
-        Tabs.Add(tab);
+        if (index is { } at) Tabs.Insert(Math.Clamp(at, 0, Tabs.Count), tab);
+        else Tabs.Add(tab);
+        _unopened.RemoveAll(t => string.Equals(t.FilePath, full, StringComparison.OrdinalIgnoreCase));
         TabOpened?.Invoke(this, tab);
         if (activate || ActiveTab is null) ActiveTab = tab;
         Services.Recent.Touch(full, document.Title, document.PageCount, tab.Primary.CurrentPage);
@@ -233,6 +248,7 @@ public sealed partial class ShellViewModel : ObservableObject
         if (tab is null) return;
         int index = Tabs.IndexOf(tab);
         if (index < 0) return;
+        _closedTabs.Push((tab.CaptureState(), index));
 
         if (ReferenceEquals(ActiveTab, tab))
             ActiveTab = Tabs.Count == 1 ? null : Tabs[index == Tabs.Count - 1 ? index - 1 : index + 1];
@@ -246,6 +262,20 @@ public sealed partial class ShellViewModel : ObservableObject
         ActiveTab = keep;
         for (int i = Tabs.Count - 1; i >= 0; i--)
             if (!ReferenceEquals(Tabs[i], keep)) CloseTab(Tabs[i]);
+    }
+
+    /// <summary>Brings back the tab closed last, where it was, at the page it showed. Does nothing when there is none.</summary>
+    public async Task ReopenClosedTabAsync()
+    {
+        while (_closedTabs.TryPop(out var closed))
+        {
+            // One that has been opened again by hand, or whose file is gone, is not worth a message.
+            bool open = false;
+            foreach (var t in Tabs) open |= string.Equals(t.FilePath, closed.State.FilePath, StringComparison.OrdinalIgnoreCase);
+            if (open || !File.Exists(closed.State.FilePath)) continue;
+            await OpenAsync(closed.State.FilePath, restore: closed.State, index: closed.Index);
+            return;
+        }
     }
 
     public void CycleTab(int delta)
@@ -325,25 +355,66 @@ public sealed partial class ShellViewModel : ObservableObject
     public SessionState CaptureSession(WindowPlacement placement)
     {
         var state = new SessionState { Window = placement, ActiveTabIndex = ActiveTab is null ? -1 : Tabs.IndexOf(ActiveTab) };
-        foreach (var tab in Tabs)
-        {
-            state.Tabs.Add(tab.CaptureState());
-            tab.RememberPosition();
-        }
+        foreach (var tab in Tabs) state.Tabs.Add(tab.CaptureState());
+        state.Tabs.AddRange(_unopened);
         return state;
     }
 
-    public async Task RestoreSessionAsync(SessionState state)
+    // Documents of the last session that could not be opened for the moment, their drive or share not
+    // being connected for example: they are kept for the next one, not forgotten.
+    private readonly List<TabState> _unopened = [];
+
+    /// <summary>Says something to the reader in passing.</summary>
+    public void Notify(string message) => _host.Notify(message);
+
+    /// <summary>
+    /// Opens the document that was being read first, so it is there at once however many others there
+    /// are; the rest fill in around it. <paramref name="before"/> opens what was asked for by name.
+    /// </summary>
+    public async Task RestoreSessionAsync(SessionState state, Func<Task> before)
     {
-        DocumentTab? active = null;
-        for (int i = 0; i < state.Tabs.Count; i++)
+        IsRestoring = true;
+        _restoring = state;
+        try
         {
-            var t = state.Tabs[i];
-            if (!File.Exists(t.FilePath)) continue;
-            var tab = await OpenAsync(t.FilePath, activate: false, restore: t);
-            if (i == state.ActiveTabIndex) active = tab;
+            await Attempt(before);
+            int first = Math.Clamp(state.ActiveTabIndex, 0, Math.Max(0, state.Tabs.Count - 1));
+            var opened = new List<(DocumentTab Tab, int Order)>(state.Tabs.Count);
+            foreach (var tab in Tabs)
+                if (state.Tabs.FindIndex(t => string.Equals(t.FilePath, tab.FilePath, StringComparison.OrdinalIgnoreCase)) is >= 0 and var order)
+                    opened.Add((tab, order));
+            if (state.Tabs.Count > 0) await Attempt(() => Restore(first));
+            for (int i = 0; i < state.Tabs.Count; i++)
+                if (i != first) await Attempt(() => Restore(i));
+
+            // One document must not cost the others.
+            static async Task Attempt(Func<Task> open)
+            {
+                try { await open(); }
+                catch (Exception ex) { App.Log(ex); }
+            }
+
+            async Task Restore(int order)
+            {
+                var t = state.Tabs[order];
+                var (exists, reachable) = await Task.Run(() => (File.Exists(t.FilePath), Directory.Exists(Path.GetPathRoot(t.FilePath))));
+                if (!exists)
+                {
+                    if (!reachable) _unopened.Add(t);
+                    return;
+                }
+                // Next to its left neighbour of last time, wherever the user has moved that since.
+                int index = 0;
+                foreach (var (tab, other) in opened)
+                    if (other < order && Tabs.IndexOf(tab) is >= 0 and var at) index = Math.Max(index, at + 1);
+                if (await OpenAsync(t.FilePath, activate: false, restore: t, index: index) is { } restored) opened.Add((restored, order));
+            }
         }
-        if (active is not null) ActiveTab = active;
-        else if (Tabs.Count > 0) ActiveTab ??= Tabs[0];
+        finally
+        {
+            IsRestoring = false;
+            _restoring = null;
+        }
+        if (Tabs.Count > 0) ActiveTab ??= Tabs[0];
     }
 }

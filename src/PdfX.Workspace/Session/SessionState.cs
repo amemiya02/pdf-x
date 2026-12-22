@@ -35,6 +35,8 @@ public sealed class ViewAnchor
     public double Zoom { get; set; } = 1;
     /// <summary>Zoom mode.</summary>
     public ZoomMode ZoomMode { get; set; } = ZoomMode.FitWidth;
+    /// <summary>Clockwise quarter turns applied by the reader, 0-3.</summary>
+    public int Rotation { get; set; }
 
     /// <summary>Copy.</summary>
     public ViewAnchor Clone() => (ViewAnchor)MemberwiseClone();
@@ -55,6 +57,8 @@ public sealed class TabState
     public double Zoom { get; set; } = 1;
     /// <summary>Zoom mode of the primary view.</summary>
     public ZoomMode ZoomMode { get; set; } = ZoomMode.FitWidth;
+    /// <summary>Clockwise quarter turns of the primary view, 0-3.</summary>
+    public int Rotation { get; set; }
 
     /// <summary>Document shown in the secondary (split) view, or <c>null</c> when not split. May equal <see cref="FilePath"/>.</summary>
     public string? SplitFilePath { get; set; }
@@ -128,7 +132,9 @@ public sealed class SessionState : IVersionedDocument
             t.SplitRatio = Math.Clamp(t.SplitRatio, 0.1, 0.9);
             if (!double.IsFinite(t.Zoom) || t.Zoom <= 0) t.Zoom = 1;
             if (t.PageIndex < 0) t.PageIndex = 0;
+            t.Rotation &= 3; // four quarter turns are none; also right for negative values
             if (t.SplitFilePath is not null) t.SplitAnchor ??= new ViewAnchor();
+            if (t.SplitAnchor is { } split) split.Rotation &= 3;
         }
         ActiveTabIndex = Tabs.Count == 0 ? -1 : Math.Clamp(ActiveTabIndex, 0, Tabs.Count - 1);
     }

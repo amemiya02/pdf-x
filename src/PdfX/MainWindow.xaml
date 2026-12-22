@@ -117,6 +117,7 @@
                           SelectedItem="{x:Bind ViewModel.ActiveTab, Mode=TwoWay}"
                           ItemContainerStyle="{StaticResource TabPillItem}"
                           SelectionMode="Single" IsItemClickEnabled="False"
+                          ContextRequested="Tab_ContextRequested"
                           CanReorderItems="True" CanDragItems="True" AllowDrop="True"
                           ScrollViewer.HorizontalScrollMode="Disabled"
                           ScrollViewer.HorizontalScrollBarVisibility="Hidden"
@@ -139,7 +140,7 @@
                             <Grid Width="{x:Bind Shell.TabWidth, Mode=OneWay}" Height="32" Background="Transparent"
                                   ToolTipService.ToolTip="{x:Bind FilePath}"
                                   PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited"
-                                  PointerPressed="Tab_PointerPressed" ContextRequested="Tab_ContextRequested">
+                                  PointerPressed="Tab_PointerPressed">
                                 <TextBlock Text="{x:Bind Title}" FontSize="12" Margin="12,0,30,1"
                                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 <Button Style="{StaticResource ChromeButton}" Width="20" Height="20" FontSize="8"
@@ -226,6 +227,8 @@
             <Grid x:Name="Desk" Background="{ThemeResource WorkspaceBrush}"
                   BorderBrush="{ThemeResource WorkspaceEdgeBrush}" BorderThickness="0,1,0,0"
                   Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}">
+                <!-- What surrounds the page while presenting. -->
+                <Border x:Name="Blackout" Background="Black" Visibility="Collapsed"/>
                 <Grid x:Name="DocumentHost"/>
             </Grid>
             <views:WelcomeView x:Name="Welcome" ViewModel="{x:Bind ViewModel}"
@@ -256,7 +259,26 @@
         <controls:Card x:Name="Toast" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource FloatingSurface}"
                 HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,72"
                 Padding="14,8" Visibility="Collapsed" IsHitTestVisible="False">
-            <TextBlock x:Name="ToastText" FontSize="13"/>
+            <TextBlock x:Name="ToastText" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
+        </controls:Card>
+
+        <!-- A printout or a saved copy on its way: progress, and a way to stop it. -->
+        <controls:Card x:Name="JobCard" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource FloatingSurface}"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,24"
+                Padding="16,10,8,10" Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <StackPanel VerticalAlignment="Center" Spacing="8" Width="220">
+                    <TextBlock x:Name="JobText" FontSize="13" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <ProgressBar x:Name="JobProgress"/>
+                    <TextBlock x:Name="JobHint" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="{x:Bind local:Strings.FinishingJob}"/>
+                </StackPanel>
+                <Button x:Name="JobCancel" Style="{StaticResource ChromeButton}" Width="32" Height="32" FontSize="12"
+                        Content="&#xE711;" Click="JobCancel_Click"
+                        ToolTipService.ToolTip="{x:Bind local:Strings.Cancel}"
+                        AutomationProperties.Name="{x:Bind local:Strings.Cancel}"/>
+            </StackPanel>
         </controls:Card>
     </Grid>
 </Window>

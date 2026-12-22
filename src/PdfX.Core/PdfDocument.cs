@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
 using PdfX.Core.Engine;
+using PdfX.Core.Interop;
+using PdfX.Core.Printing;
 using PdfX.Core.Search;
 using PdfX.Core.SmartJump;
+using PdfX.Core.Text;
 
 namespace PdfX.Core;
 
@@ -30,6 +33,10 @@ public sealed class PdfDocument
     private Task<ReferenceIndex>? _referenceIndex;
     private NativeDocument? _native; // PDFium thread only
     private volatile IReadOnlyList<OutlineNode>? _outline;
+    private Task<IReadOnlyList<string>?>? _pageLabels;
+    private string? _password;
+    private (long Length, DateTime WriteTimeUtc) _stamp;       // of what the path leads to
+    private (long Length, DateTime WriteTimeUtc) _openedStamp; // of the open file, which a path need not lead to for ever
     private PdfSize[] _sizes = [];
     private IReadOnlyList<PdfSize> _sizesView = [];
     private int _refs; // guarded by RegistryGate
@@ -65,8 +72,13 @@ public sealed class PdfDocument
 
     public string FilePath { get; }
     public string FileName { get; }
-    /// <summary>Stable id for sidecar data: hash of normalized path + length + last write time.</summary>
+    /// <summary>
+    /// Stable id for sidecar data, taken from the content alone: it survives moving, copying or
+    /// re-syncing the file and changes when the document itself does.
+    /// </summary>
     public string DocumentId { get; private set; } = string.Empty;
+    /// <summary>The id versions before 0.2 gave this file (path + length + last write time), to find their notes.</summary>
+    public string LegacyDocumentId { get; private set; } = string.Empty;
     /// <summary>Metadata title, or null when absent/blank.</summary>
     public string? Title { get; private set; }
     public string? Author { get; private set; }
@@ -86,6 +98,164 @@ public sealed class PdfDocument
         if (_outline is { } cached)
             return Task.FromResult(cached);
         return RunAsync(native => _outline ??= native.ReadOutline(), MetadataPriority, ct);
+    }
+
+    /// <summary>
+    /// The document's own page names ("iv", "A-3"), one per page, or null when they are simply 1, 2, 3….
+    /// </summary>
+    public Task<IReadOnlyList<string>?> GetPageLabelsAsync()
+    {
+        lock (_indexGate)
+            return _pageLabels ??= ReadPageLabelsAsync();
+    }
+
+    private async Task<IReadOnlyList<string>?> ReadPageLabelsAsync()
+    {
+        const int Batch = 256; // a few ms, so that pages on screen never wait for a long list
+        var labels = new string[PageCount];
+        bool custom = false;
+        for (int first = 0; first < labels.Length; first += Batch)
+        {
+            int from = first, count = Math.Min(Batch, labels.Length - first);
+            custom |= await RunAsync(native => native.ReadPageLabels(labels, from, count), (int)RenderPriority.Secondary, CancellationToken.None).ConfigureAwait(false);
+        }
+        return custom ? labels : null;
+    }
+
+    public Task<DocumentProperties> GetPropertiesAsync(CancellationToken ct = default) =>
+        RunAsync(native => native.ReadProperties(), MetadataPriority, ct);
+
+    /// <summary>
+    /// Finds passages of an earlier revision in this one. The result has one entry per anchor, null
+    /// where the passage is gone.
+    /// </summary>
+    public Task<IReadOnlyList<TextLocation?>> LocateAsync(IReadOnlyList<TextAnchor> anchors, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(anchors);
+        return Task.Run(() => AnchorFinder.LocateAsync(this, anchors, ct), ct);
+    }
+
+    /// <summary>True when <paramref name="path"/> leads to this document's file, however it is written, and the file exists. Touches the disk.</summary>
+    public bool IsFile(string path) => File.Exists(path) && FileIdentity.AreSame(path, FilePath);
+
+    /// <summary>True when the file on disk is no longer the one that was opened. Touches the disk.</summary>
+    public bool HasChangedOnDisk()
+    {
+        try
+        {
+            return ReadStamp(FilePath) is { } now && now != _stamp;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Length and time of the file a path leads to, through a symbolic link if need be. Null when there is none.</summary>
+    private static (long Length, DateTime WriteTimeUtc)? ReadStamp(string path)
+    {
+        var info = new FileInfo(path);
+        if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is FileInfo target)
+            info = target;
+        return info.Exists ? (info.Length, info.LastWriteTimeUtc) : null;
+    }
+
+    /// <summary>
+    /// Opens the file again as it is now, with the same password, and returns the new instance with one
+    /// reference for the caller. This instance keeps working until its own holders release it. Throws
+    /// <see cref="PdfLoadException"/>, changing nothing, while the file is not a readable PDF.
+    /// </summary>
+    public async Task<PdfDocument> ReopenAsync()
+    {
+        var fresh = new PdfDocument(FilePath) { _refs = 1 };
+        fresh._opened = fresh.LoadAsync(_password);
+        await fresh._opened.ConfigureAwait(false);
+        lock (RegistryGate)
+            Registry[FilePath] = fresh; // from here on, opening the path gives the new revision
+        return fresh;
+    }
+
+    /// <summary>
+    /// Writes a copy of the file, optionally with highlights as standard annotations other readers
+    /// show and can edit. Without highlights the copy is byte for byte the original. It is made from
+    /// the open file, so it also works after the original was moved, deleted or replaced. Throws
+    /// <see cref="PdfFileChangedException"/> when the original was rewritten in place.
+    /// </summary>
+    public async Task SaveCopyAsync(string destination, IReadOnlyList<HighlightAnnotation> highlights, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+        ArgumentNullException.ThrowIfNull(highlights);
+        string target = Path.GetFullPath(destination);
+        // Written beside the target and moved into place, so a failure never leaves half a PDF there.
+        string temporary = target + $".{Guid.NewGuid():N}.tmp";
+        AddRef();
+        try
+        {
+            if (await Task.Run(() => IsFile(target), CancellationToken.None).ConfigureAwait(false))
+                throw new IOException("A copy cannot replace the file it is made from.");
+            if (highlights.Count == 0)
+            {
+                var source = await OnPdfiumAsync(() => { EnsureUnchanged(); return Native.Source; }).ConfigureAwait(false);
+                await Task.Run(() =>
+                {
+                    using var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 0);
+                    source.CopyTo(copy, ct);
+                }, CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                await OnPdfiumAsync(() =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    using var native = OpenPrivate();
+                    native.AddHighlights(highlights, ct);
+                    using var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
+                    native.Save(copy, ct);
+                    return true;
+                }).ConfigureAwait(false);
+            }
+            await OnPdfiumAsync(() => { EnsureUnchanged(); return true; }).ConfigureAwait(false); // while it was being read, too
+            ct.ThrowIfCancellationRequested();
+            await Task.Run(() => File.Move(temporary, target, overwrite: true), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            try { File.Delete(temporary); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+        finally { Release(); }
+
+        // Not cancellable from outside: the caller would go on while PDFium still writes the file.
+        static Task<T> OnPdfiumAsync<T>(Func<T> work) =>
+            PdfiumRequest<T>.Run(work, (int)RenderPriority.Secondary, lifo: false, CancellationToken.None, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Prints pages of the file. <paramref name="progress"/> receives the number of pages sent so far;
+    /// cancelling withdraws the whole job. Closing the document does not interrupt it. Throws
+    /// <see cref="PdfFileChangedException"/> when the file was rewritten in place, before or meanwhile.
+    /// </summary>
+    public async Task PrintAsync(PrintJob job, IProgress<int>? progress = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        foreach (int page in job.Pages)
+            if (page != PrintJob.BlankPage) ValidatePage(page);
+        AddRef();
+        try { await Printer.RunAsync(OpenPrivate, EnsureUnchanged, job, progress, ct).ConfigureAwait(false); }
+        finally { Release(); }
+    }
+
+    /// <summary>A second instance to change and throw away. PDFium thread only.</summary>
+    private NativeDocument OpenPrivate()
+    {
+        EnsureUnchanged();
+        return Native.OpenAgain(_password);
+    }
+
+    private void EnsureUnchanged()
+    {
+        if (Native.Source.Stamp != _openedStamp)
+            throw new PdfFileChangedException();
     }
 
     /// <summary>Text layer, cached in a bounded LRU.</summary>
@@ -231,13 +401,28 @@ public sealed class PdfDocument
         {
             await PdfiumRequest<bool>.Run(() =>
             {
+                // Taken before opening: if the file changes in between, the stamp is out of date and
+                // the change is noticed, rather than the other way round.
+                _stamp = ReadStamp(FilePath) ?? default;
                 var native = NativeDocument.Open(FilePath, password);
-                _native = native;
-                IsPasswordProtected = !string.IsNullOrEmpty(password);
-                _sizes = native.ReadPageSizes();
-                Title = native.GetMetaText("Title");
-                Author = native.GetMetaText("Author");
-                DocumentId = ComputeDocumentId(FilePath, native.FileLength, File.GetLastWriteTimeUtc(FilePath).Ticks);
+                try
+                {
+                    _openedStamp = native.Source.Stamp;
+                    _password = password;
+                    IsPasswordProtected = !string.IsNullOrEmpty(password);
+                    _sizes = native.ReadPageSizes();
+                    Title = native.GetMetaText("Title");
+                    Author = native.GetMetaText("Author");
+                    LegacyDocumentId = ComputeLegacyId(FilePath, native.FileLength, _stamp.WriteTimeUtc.Ticks);
+                    try { DocumentId = native.Source.ComputeContentId(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { DocumentId = LegacyDocumentId; } // partly locked, still readable
+                    _native = native;
+                }
+                catch
+                {
+                    native.Dispose();
+                    throw;
+                }
                 return true;
             }, PdfiumThread.ControlPriority, lifo: false, CancellationToken.None, CancellationToken.None).ConfigureAwait(false);
             _sizesView = Array.AsReadOnly(_sizes);
@@ -272,7 +457,7 @@ public sealed class PdfDocument
         }
     }
 
-    private static string ComputeDocumentId(string path, long length, long lastWriteTicks)
+    private static string ComputeLegacyId(string path, long length, long lastWriteTicks)
     {
         string key = $"{path.ToLowerInvariant()}|{length}|{lastWriteTicks}";
         Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];

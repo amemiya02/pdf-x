@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using PdfX.Core;
 using PdfX.ViewModels;
@@ -73,6 +72,7 @@ public sealed partial class SidebarView : UserControl
     {
         if (e.PropertyName is nameof(DocumentTab.CurrentPage)) SyncCurrentPage(bringIntoView: true);
         else if (e.PropertyName is nameof(DocumentTab.Outline)) SyncCurrentPage(bringIntoView: false);
+        else if (e.PropertyName is nameof(DocumentTab.Thumbnails)) QueueSync(); // rebuilt: turned pages, or a new version of the file
         else if (e.PropertyName is nameof(DocumentTab.ActiveHitIndex) && _tab is { ActiveHitIndex: >= 0 } t
                  && t.ActiveHitIndex < t.Hits.Count)
             ResultList.ScrollIntoView(t.Hits[t.ActiveHitIndex]);
@@ -135,7 +135,8 @@ public sealed partial class SidebarView : UserControl
     {
         if (e.ClickedItem is not HighlightItem item || _tab is null) return;
         var model = item.Model;
-        if (model.Rects.Count == 0) { _tab.GoToPage(model.PageIndex); return; }
+        // Of a passage that is gone only the page it was on is left.
+        if (item.IsDetached || model.Rects.Count == 0) { _tab.GoToPage(model.PageIndex); return; }
         var r = model.Rects[0];
         _tab.GoTo(new PdfDestination(model.PageIndex, null, MathF.Max(0, r.Y - 120)));
         _tab.Active.Flash(model.PageIndex, new PdfRect(r.X, r.Y, r.W, r.H));
@@ -143,7 +144,7 @@ public sealed partial class SidebarView : UserControl
 
     private void Highlight_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (sender is not FrameworkElement { DataContext: HighlightItem item } element || _tab is not { } tab) return;
+        if (ContextItem.Find<HighlightItem>(args) is not { } item || _tab is not { } tab) return;
         var menu = new MenuFlyout();
         foreach (var ink in Inks.All)
         {
@@ -160,9 +161,7 @@ public sealed partial class SidebarView : UserControl
         delete.Click += (_, _) => tab.RemoveHighlight(item);
         menu.Items.Add(delete);
 
-        if (args.TryGetPosition(element, out var point)) menu.ShowAt(element, new FlyoutShowOptions { Position = point });
-        else menu.ShowAt(element);
-        args.Handled = true;
+        ContextItem.Show(menu, args);
     }
 
     private void Result_ItemClick(object sender, ItemClickEventArgs e)

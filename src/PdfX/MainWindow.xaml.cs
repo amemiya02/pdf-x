@@ -3,6 +3,7 @@ using System.Numerics;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using PdfX.Core;
@@ -29,6 +30,8 @@ public sealed partial class MainWindow : Window, IShellHost
     private bool _fullScreen;
     private bool _closed;
     private bool _restartAfterClose;
+    private WindowPlacement _placement = new();
+    private readonly DispatcherTimer _sessionTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
     public MainWindow()
     {
@@ -51,8 +54,12 @@ public sealed partial class MainWindow : Window, IShellHost
         ViewModel.TabOpened += (_, tab) => AttachView(tab);
         ViewModel.TabClosed += (_, tab) => DetachView(tab);
         ViewModel.ActiveTabChanged += (_, _) => OnActiveTabChanged();
-        ViewModel.TabsChanged += (_, _) => UpdateTabWidth();
+        ViewModel.TabsChanged += (_, _) => { UpdateTabWidth(); QueueSessionSave(); };
+        _sessionTimer.Tick += (_, _) => { _sessionTimer.Stop(); SaveSession(); };
+        // Folders that report no changes (some network shares) are caught here.
+        Activated += (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated) ViewModel.ActiveTab?.CheckFile(); };
         Services.Settings.Changed += (_, _) => DispatcherQueue.TryEnqueue(OnSettingsChanged);
+        Services.Saving.KeepsFailing += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) Notify(Strings.SavingKeepsFailing); });
 
         Sidebar.EditNoteRequested += (_, item) => _ = EditNoteAsync(item);
         Palette.Provider = BuildPaletteRows;
@@ -69,6 +76,7 @@ public sealed partial class MainWindow : Window, IShellHost
         Root.ActualThemeChanged += (_, _) => OnSettingsChanged();
         InitializeInput();
         InitializeUpdates();
+        InitializeOutput();
 
         Closed += OnClosed;
     }
@@ -107,8 +115,7 @@ public sealed partial class MainWindow : Window, IShellHost
         {
             Text = previousWasWrong ? Strings.PasswordWrong : fileName,
             TextWrapping = TextWrapping.Wrap,
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
-                previousWasWrong ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush"],
+            Foreground = Resource.Brush(previousWasWrong ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush"),
         });
         panel.Children.Add(box);
         var dialog = NewDialog(Strings.PasswordTitle, panel, Strings.Unlock, Strings.Cancel);
@@ -125,9 +132,14 @@ public sealed partial class MainWindow : Window, IShellHost
     {
         ToastText.Text = message;
         Toast.Visibility = Visibility.Visible;
+        Announce(ToastText);
         _toastTimer.Stop();
         _toastTimer.Start();
     }
+
+    /// <summary>Has a screen reader read a text that appeared by itself.</summary>
+    private static void Announce(TextBlock text) =>
+        FrameworkElementAutomationPeer.CreatePeerForElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
 
     public void ShowFind(string? seed) => ActiveView?.ShowFind(seed);
 
@@ -216,6 +228,23 @@ public sealed partial class MainWindow : Window, IShellHost
             rects.Add(new RectInt32((int)Math.Floor(b.X * scale), (int)Math.Floor(b.Y * scale),
                 (int)Math.Ceiling(b.Width * scale), (int)Math.Ceiling(b.Height * scale)));
         }
+    }
+
+    private void SaveSession()
+    {
+        if (_closed) return;
+        // Half a restored session must not replace the whole one.
+        if (ViewModel.IsRestoring) { QueueSessionSave(); return; }
+        Services.Session.Save(ViewModel.CaptureSession(CapturePlacement()));
+    }
+
+    /// <summary>
+    /// Keeps the saved session at most a few seconds behind, so a crash or a power cut costs nothing.
+    /// A window opened beside the main one leaves the main one's session alone.
+    /// </summary>
+    private void QueueSessionSave()
+    {
+        if (!_closed && !Program.Launch.NewWindow && !_sessionTimer.IsEnabled) _sessionTimer.Start();
     }
 
     private void UpdateWindowTitle() =>
@@ -313,6 +342,7 @@ public sealed partial class MainWindow : Window, IShellHost
         ViewModel.TabWidth = Math.Clamp(Math.Floor(available / count) - 4, 56, 208);
     }
 
+    [DynamicWindowsRuntimeCast(typeof(FrameworkElement))]
     private static DocumentTab? TabOf(object sender) => (sender as FrameworkElement)?.DataContext as DocumentTab;
 
     private void Tab_PointerEntered(object sender, PointerRoutedEventArgs e) { if (TabOf(sender) is { } t) t.IsHovered = true; }
@@ -331,16 +361,15 @@ public sealed partial class MainWindow : Window, IShellHost
 
     private void Tab_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (TabOf(sender) is not { } tab) return;
+        if (ContextItem.Find<DocumentTab>(args) is not { } tab) return;
         var menu = new MenuFlyout();
         AddItem(menu.Items, Strings.CloseTab, () => ViewModel.CloseTab(tab), "Ctrl+W");
         AddItem(menu.Items, Strings.CloseOtherTabs, () => ViewModel.CloseOtherTabs(tab)).IsEnabled = ViewModel.Tabs.Count > 1;
+        AddItem(menu.Items, Strings.ReopenClosedTab, () => _ = ViewModel.ReopenClosedTabAsync(), "Ctrl+Shift+T").IsEnabled = ViewModel.HasClosedTabs;
         menu.Items.Add(new MenuFlyoutSeparator());
         AddItem(menu.Items, Strings.ShowInExplorer, () => RevealInExplorer(tab.FilePath));
         AddItem(menu.Items, Strings.CopyPath, () => CopyText(tab.FilePath, Strings.CopiedPath));
-        if (args.TryGetPosition(sender, out var point)) menu.ShowAt(sender, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = point });
-        else menu.ShowAt((FrameworkElement)sender);
-        args.Handled = true;
+        ContextItem.Show(menu, args);
     }
 
     private void AttachView(DocumentTab tab)
@@ -351,13 +380,33 @@ public sealed partial class MainWindow : Window, IShellHost
         view.Interacted += (_, _) => DismissHoverPortals();
         view.NoteRequested += (_, item) => _ = EditNoteAsync(item);
         view.PaletteRequested += (_, seed) => Palette.Show(seed);
+        view.CopyAsParagraphRequested += (_, _) => CopyAsParagraph();
         view.InverseSearchRequested += (_, e) => _ = InverseSearchAsync(tab, e.PageIndex, e.Point);
+        tab.ViewStateChanged += (_, _) => QueueSessionSave();
+        tab.LayoutChanged += (_, _) => QueueSessionSave();
+        tab.Reloaded += (_, result) => OnTabReloaded(tab, result);
         _views[tab] = view;
         DocumentHost.Children.Add(view);
     }
 
+    private void OnTabReloaded(DocumentTab tab, ReloadResult result)
+    {
+        for (int i = _portals.Count - 1; i >= 0; i--)
+        {
+            var portal = _portals[i];
+            if (!ReferenceEquals(portal.Tab, tab)) continue;
+            if (portal.Card.IsPinned) portal.Card.ReplaceDocument(tab.Document);
+            else ClosePortal(portal);
+        }
+        if (!result.ContentChanged || !ReferenceEquals(tab, ViewModel.ActiveTab) || IsPresenting) return;
+        Notify(result.LostHighlights > 0
+            ? Strings.ReloadedDetachedFormat(result.LostHighlights)
+            : string.Format(Strings.ReloadedFormat, tab.Title));
+    }
+
     private void DetachView(DocumentTab tab)
     {
+        if (ReferenceEquals(tab, _presenting)) EndPresentation();
         ClosePortals(tab);
         if (_views.Remove(tab, out var view)) DocumentHost.Children.Remove(view);
     }
@@ -367,10 +416,13 @@ public sealed partial class MainWindow : Window, IShellHost
         var active = ViewModel.ActiveTab;
         // Reordering tabs by drag momentarily clears the selection; keep showing the document.
         if (active is null && ViewModel.Tabs.Count > 0) return;
+        if (IsPresenting && !ReferenceEquals(active, _presenting)) EndPresentation();
         foreach (var (tab, view) in _views) view.Visibility = ReferenceEquals(tab, active) ? Visibility.Visible : Visibility.Collapsed;
         UpdateWindowTitle();
         SyncPortalVisibility();
         _vim.Reset();
+        QueueSessionSave();
+        active?.CheckFile();
         // Focus after layout so keyboard navigation works immediately in the new tab.
         DispatcherQueue.TryEnqueue(() => ActiveView?.FocusViewport());
     }
@@ -397,8 +449,8 @@ public sealed partial class MainWindow : Window, IShellHost
         try
         {
             foreach (var item in await e.DataView.GetStorageItemsAsync())
-                if (item is StorageFile file && file.Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-                    paths.Add(file.Path);
+                if (item.IsOfType(StorageItemTypes.File) && item.Path.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                    paths.Add(item.Path);
         }
         catch (Exception)
         {
@@ -414,13 +466,14 @@ public sealed partial class MainWindow : Window, IShellHost
     /// <summary>Handles the command line of this process or of a second instance that redirected here.</summary>
     public async Task HandleLaunchAsync(LaunchArguments args, bool isFirstLaunch)
     {
-        if (isFirstLaunch && args.Files.Count == 0 && Services.Settings.Current.RestoreSession)
-        {
-            var session = Services.Session.Load();
-            if (session.Tabs.Count > 0) await ViewModel.RestoreSessionAsync(session);
-            return;
-        }
+        // A document opened from Explorer joins the ones of last time rather than replacing them.
+        if (isFirstLaunch && !args.NewWindow && Services.Settings.Current.RestoreSession && Services.Session.Load() is { Tabs.Count: > 0 } session)
+            await ViewModel.RestoreSessionAsync(session, before: () => OpenAsync(args));
+        else await OpenAsync(args);
+    }
 
+    private async Task OpenAsync(LaunchArguments args)
+    {
         DocumentTab? last = null;
         for (int i = 0; i < args.Files.Count; i++)
         {
@@ -434,16 +487,23 @@ public sealed partial class MainWindow : Window, IShellHost
         BringToFront();
     }
 
+    /// <summary>The window's normal presenter, or null in full screen.</summary>
+    private OverlappedPresenter? Overlapped
+    {
+        [DynamicWindowsRuntimeCast(typeof(OverlappedPresenter))]
+        get => AppWindow.Presenter as OverlappedPresenter;
+    }
+
     public void BringToFront()
     {
-        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
+        if (Overlapped is { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         Activate();
         NativeMethods.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(this));
     }
 
     private void RestorePlacement()
     {
-        var p = Services.Session.Load().Window;
+        var p = _placement = Services.Session.Load().Window;
         if (p.Width < 480 || p.Height < 320)
         {
             AppWindow.Resize(new SizeInt32(1280, 860));
@@ -453,35 +513,43 @@ public sealed partial class MainWindow : Window, IShellHost
         int w = Math.Min(p.Width, area.Width), h = Math.Min(p.Height, area.Height);
         int x = Math.Clamp(p.X, area.X, area.X + area.Width - w), y = Math.Clamp(p.Y, area.Y, area.Y + area.Height - h);
         AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
-        if (p.IsMaximized && AppWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
+        if (p.IsMaximized) Overlapped?.Maximize();
     }
 
     private WindowPlacement CapturePlacement()
     {
-        var previous = Services.Session.Load().Window;
-        bool maximized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
-        bool normal = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored } && !_fullScreen;
+        var previous = _placement;
+        var state = Overlapped?.State;
+        bool normal = state == OverlappedPresenterState.Restored && !_fullScreen;
         // Remember the restored bounds even when closing maximized or full screen.
-        return normal
+        return _placement = normal
             ? new WindowPlacement { X = AppWindow.Position.X, Y = AppWindow.Position.Y, Width = AppWindow.Size.Width, Height = AppWindow.Size.Height }
-            : new WindowPlacement { X = previous.X, Y = previous.Y, Width = previous.Width, Height = previous.Height, IsMaximized = maximized };
+            : new WindowPlacement { X = previous.X, Y = previous.Y, Width = previous.Width, Height = previous.Height, IsMaximized = state == OverlappedPresenterState.Maximized };
     }
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        var open = new List<string>();
         try
         {
-            Services.Session.Save(ViewModel.CaptureSession(CapturePlacement()));
+            _sessionTimer.Stop();
+            // Closed before everything was back: the saved session is still the complete one.
+            if (!ViewModel.IsRestoring && !Program.Launch.NewWindow) Services.Session.Save(ViewModel.CaptureSession(CapturePlacement()));
             ClosePortals(null);
-            foreach (var tab in ViewModel.Tabs.ToArray()) tab.Close();
-            Task.Run(Services.FlushAsync).Wait(TimeSpan.FromSeconds(2));
+            foreach (var tab in ViewModel.Tabs.ToArray())
+            {
+                open.Add(tab.FilePath);
+                tab.Close();
+            }
+            var limit = TimeSpan.FromSeconds(2);
+            Task.Run(() => Services.FlushAsync(limit)).Wait(limit);
         }
         catch (Exception)
         {
             // Never let persistence problems keep the window from closing.
         }
-        if (_restartAfterClose) Program.Restart();
+        if (_restartAfterClose) Program.Restart(open);
     }
 }
 

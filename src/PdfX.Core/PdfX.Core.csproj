@@ -7,4 +7,7 @@
   <ItemGroup>
     <PackageReference Include="bblanchon.PDFium.Win32" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PdfX.Core.Probe" />
+  </ItemGroup>
 </Project>

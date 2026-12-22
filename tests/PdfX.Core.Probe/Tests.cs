@@ -171,6 +171,464 @@ internal static class Tests
         doc.Release();
     }
 
+    public static async Task FormFields(Checks p, string path, string barePath)
+    {
+        var doc = await PdfDocument.OpenAsync(path);
+        using (var page = await doc.RenderAsync(new TileRequest(0, 1, 0, 0, 612, 792), RenderPriority.Visible))
+        {
+            p.Check("form: text field shows its appearance", IsDark(Pixel(page!, 200, 82)), $"{Pixel(page!, 200, 82):X8}");
+            p.Check("form: ticked box shows its appearance", IsDark(Pixel(page!, 110, 132)), $"{Pixel(page!, 110, 132):X8}");
+        }
+        // Turned a quarter clockwise, the field's centre (200, 82) lands at (792 - 82, 200).
+        using (var turned = await doc.RenderAsync(new TileRequest(0, 1, 600, 100, 192, 256, PageRotation.Quarter), RenderPriority.Visible))
+            p.Check("form: fields turn with the page", IsDark(Pixel(turned!, 710 - 600, 200 - 100)), $"{Pixel(turned!, 110, 100):X8}");
+        doc.Release();
+
+        var bare = await PdfDocument.OpenAsync(barePath);
+        using (var page = await bare.RenderAsync(new TileRequest(0, 1, 0, 0, 612, 792), RenderPriority.Visible))
+        {
+            int name = CountDark(page!, 100, 72, 300, 92), city = CountDark(page!, 100, 172, 300, 192);
+            p.Check("form: values are drawn when the reader has to", name > 10 && city > 40, $"{name}/{city} dark px");
+        }
+        bare.Release();
+    }
+
+    public static async Task Rotation(Checks p, string path)
+    {
+        var doc = await PdfDocument.OpenAsync(path);
+        // Every turn of a page (one plain, one with its own /Rotate, one cropped) must be the same
+        // picture turned: compare inked area per cell, since glyph anti-aliasing differs by direction.
+        foreach (int pageIndex in new[] { 0, 3, 4 })
+        {
+            var size = doc.PageSizes[pageIndex];
+            int w = (int)MathF.Round(size.Width), h = (int)MathF.Round(size.Height);
+            using var upright = await doc.RenderAsync(new TileRequest(pageIndex, 1, 0, 0, w, h), RenderPriority.Visible);
+            foreach (var rotation in new[] { PageRotation.Quarter, PageRotation.Half, PageRotation.ThreeQuarter })
+            {
+                bool sideways = rotation != PageRotation.Half;
+                using var turned = await doc.RenderAsync(new TileRequest(pageIndex, 1, 0, 0, sideways ? h : w, sideways ? w : h, rotation), RenderPriority.Visible);
+                const int Cell = 24;
+                int wrong = 0, inked = 0;
+                for (int cy = 0; cy + Cell <= h; cy += Cell)
+                    for (int cx = 0; cx + Cell <= w; cx += Cell)
+                    {
+                        int before = CountDark(upright!, cx, cy, cx + Cell, cy + Cell);
+                        var (x, y) = rotation switch
+                        {
+                            PageRotation.Quarter => (h - cy - Cell, cx),
+                            PageRotation.Half => (w - cx - Cell, h - cy - Cell),
+                            _ => (cy, w - cx - Cell),
+                        };
+                        int after = CountDark(turned!, x, y, x + Cell, y + Cell);
+                        inked += before > 30 ? 1 : 0;
+                        wrong += before > 30 && after < 8 || after > 30 && before < 8 ? 1 : 0;
+                    }
+                p.Check($"page {pageIndex} turned {rotation}: same picture", inked > 3 && wrong == 0, $"{wrong} of {inked} cells differ");
+            }
+        }
+        using (var full = await doc.RenderAsync(new TileRequest(0, 1.5f, 0, 0, 1188, 918, PageRotation.Quarter), RenderPriority.Visible))
+        using (var tile = await doc.RenderAsync(new TileRequest(0, 1.5f, 900, 100, 200, 200, PageRotation.Quarter), RenderPriority.Visible))
+        {
+            int same = 0;
+            for (int y = 0; y < 200; y++)
+                for (int x = 0; x < 200; x++)
+                    same += Pixel(tile!, x, y) == Pixel(full!, x + 900, y + 100) ? 1 : 0;
+            p.Check("turned: offset tile matches full render", same >= 200 * 200 * 0.995 && CountDark(tile!) > 100, $"{same}, {CountDark(tile!)} dark");
+        }
+        doc.Release();
+    }
+
+    private static readonly string[][] Draft =
+    [
+        ["Preface", "The model is trained on public data."],
+        ["Contents"],
+        ["Results", "The model improves accuracy by a wide margin on every benchmark we tried.", "A second model does not."],
+    ];
+
+    public static async Task IdentityAndReload(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "identity.pdf"), copy = Path.Combine(workDir, "identity-copy.pdf");
+        Fixtures.WriteLines(path, Draft);
+        File.Copy(path, copy, overwrite: true);
+        File.SetLastWriteTimeUtc(copy, DateTime.UtcNow.AddDays(-3));
+        var doc = await PdfDocument.OpenAsync(path);
+        var other = await PdfDocument.OpenAsync(copy);
+        p.Check("id: same content elsewhere has the same id", doc.DocumentId == other.DocumentId && doc.LegacyDocumentId != other.LegacyDocumentId);
+        other.Release();
+        p.Check("unchanged file is not stale", !doc.HasChangedOnDisk());
+
+        File.WriteAllText(path, "%PDF-1.7 half written");
+        p.Check("rewritten file is stale", doc.HasChangedOnDisk());
+        try
+        {
+            await doc.ReopenAsync();
+            p.Check("reload of a half-written file fails", false);
+        }
+        catch (PdfLoadException)
+        {
+            var still = await PdfDocument.OpenAsync(path);
+            p.Check("reload of a half-written file changes nothing", ReferenceEquals(still, doc));
+            still.Release();
+        }
+
+        Fixtures.WriteLines(path, [.. Draft, ["Appendix"]]);
+        var fresh = await doc.ReopenAsync();
+        var opened = await PdfDocument.OpenAsync(path);
+        p.Check("reload sees the new content", fresh.PageCount == 4 && fresh.DocumentId != doc.DocumentId && !fresh.HasChangedOnDisk());
+        p.Check("opening the path now gives the new revision", ReferenceEquals(opened, fresh));
+        opened.Release();
+        doc.Release();
+        var text = await fresh.GetPageTextAsync(3);
+        p.Check("new revision outlives the old one", text.Text.Contains("Appendix"), text.Text);
+        var again = await PdfDocument.OpenAsync(path);
+        p.Check("releasing the old revision keeps the new one registered", ReferenceEquals(again, fresh));
+        again.Release();
+        fresh.Release();
+    }
+
+    public static async Task Relocate(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "relocate.pdf");
+        Fixtures.WriteLines(path, Draft);
+        var before = await PdfDocument.OpenAsync(path);
+        var first = await before.GetPageTextAsync(0);
+        var results = await before.GetPageTextAsync(2);
+        TextAnchor Anchor(PageText page, string words, int occurrence = 0)
+        {
+            int at = -1;
+            for (int i = 0; i <= occurrence; i++)
+                at = page.Text.IndexOf(words, at + 1, StringComparison.Ordinal);
+            return new TextAnchor(page.PageIndex, at, words, page.Text[Math.Max(0, at - 32)..at],
+                page.Text[(at + words.Length)..Math.Min(page.Text.Length, at + words.Length + 32)]);
+        }
+        const string Sentence = "The model improves accuracy by a wide margin on every benchmark we tried.";
+        TextAnchor[] anchors =
+        [
+            Anchor(first, "model"),
+            Anchor(results, "model", 1), // the one in "A second model"
+            Anchor(results, Sentence),
+            Anchor(results, "Results"),
+            Anchor(first, "Preface"),
+        ];
+        var same = await before.LocateAsync(anchors);
+        p.Check("anchors: found in place when nothing changed",
+            same.Zip(anchors).All(z => z.First is { } l && l.PageIndex == z.Second.PageIndex && l.CharIndex == z.Second.CharIndex && l.Text == z.Second.Text));
+
+        // A page is added in front, a paragraph re-flows, the long sentence is edited, "Preface" goes.
+        Fixtures.WriteLines(path,
+            ["Cover of the model"],
+            ["Introduction", "The model is trained on public data."],
+            ["Contents"],
+            ["Results", "The model improves accuracy by a very", "wide mar-", "gin on every benchmark we tried.", "And yet a second model does not."]);
+        var after = await before.ReopenAsync();
+        before.Release();
+        var moved = await after.LocateAsync(anchors);
+        p.Check("anchors: a repeated word is told apart by its surroundings",
+            moved[0] is { PageIndex: 1 } && moved[1] is { PageIndex: 3 } second && second.CharIndex > 100, $"{moved[0]} {moved[1]}");
+        p.Check("anchors: an edited, re-flowed sentence is still found",
+            moved[2] is { PageIndex: 3, Rects.Count: 3 } edited && edited.Text.StartsWith("The model") && edited.Text.EndsWith("tried."), $"{moved[2]}");
+        p.Check("anchors: unique word follows its page", moved[3] is { PageIndex: 3, Text: "Results" });
+        p.Check("anchors: a deleted passage is reported gone", moved[4] is null);
+        after.Release();
+    }
+
+    public static async Task Properties(Checks p, string workDir, string mainPdf, string lockedPdf)
+    {
+        string path = Path.Combine(workDir, "properties.pdf");
+        Fixtures.WriteLines(path, Draft);
+        var doc = await PdfDocument.OpenAsync(path);
+        var info = await doc.GetPropertiesAsync();
+        p.Check("properties: text", info is { Title: "Lines", Producer: "Probe", Keywords: "a, b", Author: null, PdfVersion: "1.7", IsEncrypted: false, CanPrint: true }, $"{info}");
+        p.Check("properties: dates", info.Created == new DateTimeOffset(2024, 2, 29, 13, 30, 15, TimeSpan.FromHours(8)) && info.Modified == new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero), $"{info.Created} {info.Modified}");
+        p.Check("properties: size", info.FileLength == new FileInfo(path).Length);
+        var labels = await doc.GetPageLabelsAsync();
+        p.Check("page labels", labels is ["i", "ii", "1"], string.Join(",", labels ?? []));
+        doc.Release();
+
+        var plain = await PdfDocument.OpenAsync(mainPdf);
+        p.Check("no page labels when they are plain numbers", await plain.GetPageLabelsAsync() is null);
+        plain.Release();
+        var locked = await PdfDocument.OpenAsync(lockedPdf, Fixtures.UserPassword);
+        p.Check("properties: encrypted", (await locked.GetPropertiesAsync()).IsEncrypted);
+        locked.Release();
+        foreach (var bad in new[] { "", "D:", "D:20241399", "yesterday", "D:20240101000000+99'00'" })
+            p.Check($"date \"{bad}\" is no date", Engine.PdfDate.Parse(bad) is null);
+    }
+
+    public static async Task SaveCopy(Checks p, string workDir, string mainPdf, string lockedPdf)
+    {
+        string copy = Path.Combine(workDir, "copy.pdf");
+        var doc = await PdfDocument.OpenAsync(mainPdf);
+        await doc.SaveCopyAsync(copy, []);
+        p.Check("copy without highlights is identical", File.ReadAllBytes(copy).AsSpan().SequenceEqual(File.ReadAllBytes(mainPdf)));
+
+        var marked = new List<HighlightAnnotation>();
+        foreach (int page in new[] { 0, 3, 4 }) // plain, /Rotate 90, cropped
+        {
+            var text = await doc.GetPageTextAsync(page);
+            int at = page switch { 0 => Find(text, "accuracy"), 3 => Find(text, "Rotated"), _ => Find(text, "Cropped") };
+            marked.Add(new HighlightAnnotation(page, text.GetRangeRects(at, 7), 0xFFD400, page == 0 ? "笔记: check this" : null));
+        }
+        await doc.SaveCopyAsync(copy, marked);
+        var saved = await PdfDocument.OpenAsync(copy);
+        foreach (var h in marked)
+        {
+            using var tile = await saved.RenderAsync(new TileRequest(h.PageIndex, 2, 0, 0, (int)(saved.PageSizes[h.PageIndex].Width * 2), (int)(saved.PageSizes[h.PageIndex].Height * 2)), RenderPriority.Visible);
+            using var plain = await doc.RenderAsync(new TileRequest(h.PageIndex, 2, 0, 0, tile!.Width, tile.Height), RenderPriority.Visible);
+            Bmp.Write(Path.Combine(workDir, $"copy-page{h.PageIndex}.bmp"), tile);
+            var r = h.Rects.Aggregate(PdfRect.Union);
+            int yellow = 0, dark = 0, area = 0, outside = 0;
+            for (int y = 0; y < tile.Height; y++)
+                for (int x = 0; x < tile.Width; x++)
+                {
+                    uint c = Pixel(tile, x, y);
+                    bool inside = x > r.X * 2 + 1 && x < r.Right * 2 - 1 && y > r.Y * 2 + 1 && y < r.Bottom * 2 - 1;
+                    bool near = x > r.X * 2 - 3 && x < r.Right * 2 + 3 && y > r.Y * 2 - 3 && y < r.Bottom * 2 + 3;
+                    if (inside) { area++; if ((c & 0xFFFFFF) == 0xFFD400) yellow++; if (IsDark(c)) dark++; }
+                    else if (!near && c != Pixel(plain!, x, y)) outside++;
+                }
+            p.Check($"highlight on page {h.PageIndex}: right place, text readable, rest untouched",
+                yellow > area / 3 && dark > 10 && outside == 0, $"{yellow}/{area} coloured, {dark} dark, {outside} changed elsewhere");
+        }
+        string raw = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(copy));
+        p.Check("saved highlight is a standard annotation", raw.Contains("/Highlight") && raw.Contains("/QuadPoints") && raw.Contains("Multiply"));
+        p.Check("links and outline survive saving", (await saved.GetLinksAsync(0)).Count > 0 && (await saved.GetOutlineAsync()).Count == 3);
+        using (var original = await doc.RenderAsync(new TileRequest(0, 2, 0, 0, 1224, 1584), RenderPriority.Visible))
+            p.Check("the open document is not changed by saving", CountColour(original!, 0xFFD400) == 0);
+        saved.Release();
+
+        try
+        {
+            await doc.SaveCopyAsync(mainPdf.ToUpperInvariant(), marked);
+            p.Check("refuses to overwrite the open file", false);
+        }
+        catch (IOException) { p.Check("refuses to overwrite the open file", true); }
+        try
+        {
+            await doc.SaveCopyAsync(Path.Combine(workDir, "no-such-folder", "x.pdf"), marked);
+            p.Check("unwritable target is reported", false);
+        }
+        catch (IOException) { p.Check("unwritable target is reported", true); }
+        p.Check("no temporary files left", Directory.GetFiles(workDir, "*.tmp").Length == 0);
+        doc.Release();
+
+        // Cancelled while the copy is being written.
+        string large = Path.Combine(workDir, "large.pdf"), cancelledCopy = Path.Combine(workDir, "cancelled-copy.pdf");
+        File.Delete(cancelledCopy);
+        Fixtures.WriteLines(large, [.. Enumerable.Range(0, 3000).Select(i => Enumerable.Range(0, 45).Select(l => $"Page {i} line {l}: the quick brown fox jumps over the lazy dog").ToArray())]);
+        doc = await PdfDocument.OpenAsync(large);
+        foreach (HighlightAnnotation[] marks in new[] { [], new[] { new HighlightAnnotation(0, [new PdfRect(72, 80, 100, 14)], 0xFFD400) } })
+        {
+            using var cancel = new CancellationTokenSource();
+            var saving = doc.SaveCopyAsync(cancelledCopy, marks, cancel.Token);
+            while (!saving.IsCompleted && Directory.GetFiles(workDir, "*.tmp").Length == 0) await Task.Yield();
+            cancel.Cancel();
+            try { await saving; } catch (OperationCanceledException) { }
+            // A quick disk may have finished before the cancel got there; then the copy is whole.
+            p.Check($"cancelling a copy with {marks.Length} highlights leaves nothing behind",
+                Directory.GetFiles(workDir, "*.tmp").Length == 0 && File.Exists(cancelledCopy) == saving.IsCompletedSuccessfully
+                    && (saving.IsCanceled || new FileInfo(cancelledCopy).Length >= new FileInfo(large).Length), $"{saving.Status}");
+            File.Delete(cancelledCopy);
+        }
+        using (var holder = new FileStream(large, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            string id = doc.DocumentId;
+            doc.Release();
+            await Task.Delay(100);
+#pragma warning disable CA1416 // the library is for Windows only, like this probe
+            holder.Lock(holder.Length / 2, 1000);
+            var partly = await PdfDocument.OpenAsync(large);
+            p.Check("a file that is locked in part still opens", partly.PageCount == 3000 && partly.DocumentId == partly.LegacyDocumentId && partly.DocumentId != id);
+            partly.Release();
+            holder.Unlock(holder.Length / 2, 1000);
+#pragma warning restore CA1416
+        }
+
+        // The original goes away, or is rewritten, while it is on screen.
+        string source = Path.Combine(workDir, "original.pdf"), rescued = Path.Combine(workDir, "rescued.pdf");
+        string[] first = ["Cover"], second = ["Second page"];
+        Fixtures.WriteLines(source, first, second);
+        byte[] content = File.ReadAllBytes(source);
+        doc = await PdfDocument.OpenAsync(source);
+        File.Delete(source);
+        await doc.SaveCopyAsync(rescued, []);
+        p.Check("a deleted original can still be saved", File.ReadAllBytes(rescued).AsSpan().SequenceEqual(content));
+        await doc.SaveCopyAsync(rescued, [new HighlightAnnotation(1, [new PdfRect(72, 40, 100, 14)], 0xFFD400)]);
+        p.Check("and with highlights", System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(rescued)).Contains("/Highlight"));
+        await doc.SaveCopyAsync(source, []);
+        p.Check("and even to where it was", File.ReadAllBytes(source).AsSpan().SequenceEqual(content));
+        doc.Release();
+        await Task.Delay(100);
+
+        Fixtures.WriteLines(source, first, second);
+        doc = await PdfDocument.OpenAsync(source);
+        using (var rewrite = new FileStream(source, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            rewrite.SetLength(0);
+            rewrite.Write(content);
+            rewrite.Write("\n% another build"u8);
+        }
+        foreach (HighlightAnnotation[] marks in new[] { [], new[] { new HighlightAnnotation(1, [new PdfRect(72, 40, 100, 14)], 0xFFD400) } })
+        {
+            try
+            {
+                await doc.SaveCopyAsync(rescued, marks);
+                p.Check("a rewritten original is not mixed with old highlights", false);
+            }
+            catch (PdfFileChangedException) { p.Check("a rewritten original is not mixed with old highlights", true); }
+        }
+        doc.Release();
+
+        var locked = await PdfDocument.OpenAsync(lockedPdf, Fixtures.UserPassword);
+        var secret = await locked.GetPageTextAsync(0);
+        string lockedCopy = Path.Combine(workDir, "locked-copy.pdf");
+        await locked.SaveCopyAsync(lockedCopy, [new HighlightAnnotation(0, secret.GetRangeRects(0, 6), 0xFFD400)]);
+        locked.Release();
+        try
+        {
+            (await PdfDocument.OpenAsync(lockedCopy)).Release();
+            p.Check("copy of a protected file stays protected", false);
+        }
+        catch (PdfPasswordRequiredException) { p.Check("copy of a protected file stays protected", true); }
+        var reopened = await PdfDocument.OpenAsync(lockedCopy, Fixtures.UserPassword);
+        p.Check("and opens with the same password", (await reopened.GetPageTextAsync(0)).Text.Contains("Secret"));
+        reopened.Release();
+    }
+
+    private static int CountColour(RenderedTile t, uint rgb)
+    {
+        int n = 0;
+        for (int y = 0; y < t.Height; y++)
+            for (int x = 0; x < t.Width; x++)
+                n += (Pixel(t, x, y) & 0xFFFFFF) == rgb ? 1 : 0;
+        return n;
+    }
+
+    public static async Task Print(Checks p, string workDir, string mainPdf, string formPdf)
+    {
+        // A4 at 600 dpi with 1/6 inch margins.
+        var a4 = new Printing.PrintPlacement.Sheet(4760, 6816, 4960, 7016, 100, 100, 600, 600);
+        var small = Printing.PrintPlacement.Compute(new PdfSize(288, 432), a4, Printing.PrintScaling.ShrinkToFit);
+        p.Check("placement: small page keeps its size, centred", small is { Width: 2400, Height: 3600, QuarterTurns: 0, X: 1180, Y: 1608 }, $"{small}");
+        var letter = Printing.PrintPlacement.Compute(new PdfSize(612, 792), a4, Printing.PrintScaling.ShrinkToFit);
+        p.Check("placement: larger page shrinks into the printable area", letter.Width == 4760 && letter.X == 0 && letter.Height < 6816, $"{letter}");
+        var wide = Printing.PrintPlacement.Compute(new PdfSize(792, 612), a4, Printing.PrintScaling.Fit);
+        p.Check("placement: landscape page is turned", wide.QuarterTurns == 1 && wide.Height > wide.Width, $"{wide}");
+        var actual = Printing.PrintPlacement.Compute(new PdfSize(612, 792), a4, Printing.PrintScaling.ActualSize);
+        p.Check("placement: actual size is exact", actual is { Width: 5100, Height: 6600 }, $"{actual}");
+        var uneven = Printing.PrintPlacement.Compute(new PdfSize(72, 144), a4 with { DpiY = 300, PrintableHeight = 3408, PaperHeight = 3508, OffsetY = 50 }, Printing.PrintScaling.ShrinkToFit);
+        p.Check("placement: different resolution in each direction", uneven is { Width: 600, Height: 600, QuarterTurns: 0 }, $"{uneven}");
+
+        const string Printer = "Microsoft Print to PDF";
+        var installed = Printing.PrinterDevice.Installed();
+        if (!installed.Contains(Printer))
+        {
+            Console.WriteLine($"SKIP real print job: no \"{Printer}\" printer");
+            return;
+        }
+        p.Check("printer: the default one is installed", Printing.PrinterDevice.DefaultName() is not { } standard || installed.Contains(standard));
+        var device = Printing.PrinterDevice.Open(Printer);
+        p.Check("printer: knows that it asks for a file", device.AsksForFile, device.Port);
+        p.Check("printer: and of which kind", device.FileExtension == ".pdf", device.FileExtension);
+        p.Check("printer: one copy is the pages themselves", device.PrepareCopies([0, 1, 2], 1).SequenceEqual([0, 1, 2]));
+        int beyond = device.MaxCopies + 1;
+        p.Check("printer: copies it cannot make are repeated, collated",
+            beyond > 1000 || device.PrepareCopies([4, 7], beyond).SequenceEqual(Enumerable.Repeat(new[] { 4, 7 }, beyond).SelectMany(x => x)), $"max {device.MaxCopies}");
+        device.PrepareCopies([0], 1);
+        try { Printing.PrinterDevice.Open("no such printer"); p.Check("printer: a missing one is reported", false); }
+        catch (IOException) { p.Check("printer: a missing one is reported", true); }
+
+        nint hdc = device.CreateContext();
+        try
+        {
+            string output = Path.Combine(workDir, "printed.pdf"), formOutput = Path.Combine(workDir, "printed-form.pdf");
+            File.Delete(output);
+            File.Delete(formOutput);
+            var doc = await PdfDocument.OpenAsync(mainPdf);
+            var reported = new List<int>();
+            await doc.PrintAsync(new Printing.PrintJob(hdc, [0, 3, Printing.PrintJob.BlankPage, 5], "pdf-x probe", OutputFile: output), new Sync(reported.Add));
+            p.Check("print: progress per page", reported is [1, 2, 3, 4], string.Join(",", reported));
+            if (await Printed(output) is not { } printed)
+            {
+                p.Check("print: output is a PDF", false, "no readable file after 20 s");
+                return;
+            }
+            p.Check("print: only the chosen pages", printed.PageCount == 4, $"{printed.PageCount}");
+            using (var blank = await printed.RenderAsync(new TileRequest(2, 1, 0, 0, (int)printed.PageSizes[2].Width, (int)printed.PageSizes[2].Height), RenderPriority.Visible))
+                p.Check("print: a blank side stays blank", CountDark(blank!) == 0);
+            var words = await printed.GetPageTextAsync(0);
+            using (var page = await printed.RenderAsync(new TileRequest(0, 1, 0, 0, (int)printed.PageSizes[0].Width, (int)printed.PageSizes[0].Height), RenderPriority.Visible))
+            {
+                Bmp.Write(Path.Combine(workDir, "printed0.bmp"), page!);
+                p.Check("print: page has its content", CountDark(page!) > 1000, $"{CountDark(page!)} dark px, text \"{words.Text[..Math.Min(40, words.Text.Length)]}\"");
+            }
+            printed.Release();
+
+            var form = await PdfDocument.OpenAsync(formPdf);
+            await form.PrintAsync(new Printing.PrintJob(hdc, [0], "pdf-x form probe", Printing.PrintScaling.ActualSize, formOutput));
+            if (await Printed(formOutput) is { } printedForm)
+            {
+                using var page = await printedForm.RenderAsync(new TileRequest(0, 1, 0, 0, (int)printedForm.PageSizes[0].Width, (int)printedForm.PageSizes[0].Height), RenderPriority.Visible);
+                Bmp.Write(Path.Combine(workDir, "printed-form.bmp"), page!);
+                // The black field is 200 x 20 pt and the ticked box 20 x 20 pt.
+                p.Check("print: form fields are on the paper", CountDark(page!) > 4200, $"{CountDark(page!)} dark px");
+                printedForm.Release();
+            }
+            using (var shown = await form.RenderAsync(new TileRequest(0, 1, 0, 0, 612, 792), RenderPriority.Visible))
+                p.Check("print: the open form is untouched", IsDark(Pixel(shown!, 200, 82)));
+            form.Release();
+
+            using var cancelled = new CancellationTokenSource();
+            try
+            {
+                await doc.PrintAsync(new Printing.PrintJob(hdc, [0, 1, 2, 3, 4, 5], "pdf-x cancel probe", OutputFile: Path.Combine(workDir, "cancelled.pdf")),
+                    new Sync(_ => cancelled.Cancel()), cancelled.Token);
+                p.Check("print: cancelling stops the job", false);
+            }
+            catch (OperationCanceledException) { p.Check("print: cancelling stops the job", true); }
+            doc.Release();
+
+            // In the middle of a page: PDFium must have let go of the device context before it is aborted.
+            string heavyPdf = Path.Combine(workDir, "heavy.pdf");
+            Fixtures.WriteHeavy(heavyPdf);
+            var heavy = await PdfDocument.OpenAsync(heavyPdf);
+            int stopped = 0;
+            const int Rounds = 5;
+            for (int i = 0; i < Rounds; i++)
+            {
+                nint context = device.CreateContext(); // one per job, as in the app
+                using var cancel = new CancellationTokenSource(60 + 60 * i);
+                try { await heavy.PrintAsync(new Printing.PrintJob(context, [0, 0, 0, 0], "pdf-x cancel probe", OutputFile: Path.Combine(workDir, $"cancelled{i}.pdf")), null, cancel.Token); }
+                catch (OperationCanceledException) { stopped++; }
+                finally { Printing.PrinterDevice.DeleteContext(context); }
+            }
+            p.Check("print: cancelling in the middle of a page is safe", stopped == Rounds, $"{stopped} of {Rounds} were stopped");
+            var left = Directory.GetFiles(workDir, "cancelled*.pdf").Where(f => new FileInfo(f).Length == 0).ToArray();
+            p.Check("print: a cancelled job leaves no empty file", left.Length == 0, string.Join(", ", left.Select(Path.GetFileName)));
+            heavy.Release();
+        }
+        finally
+        {
+            Printing.PrinterDevice.DeleteContext(hdc);
+        }
+    }
+
+    /// <summary>The spooler finishes the file a moment after the job is handed over.</summary>
+    private static async Task<PdfDocument?> Printed(string path)
+    {
+        for (int i = 0; i < 80; i++)
+        {
+            try { return await PdfDocument.OpenAsync(path); }
+            catch (PdfLoadException) { await Task.Delay(250); }
+        }
+        return null;
+    }
+
+    private sealed class Sync(Action<int> report) : IProgress<int>
+    {
+        public void Report(int value) => report(value);
+    }
+
     public static async Task Render(Checks p, string path, string workDir)
     {
         var doc = await PdfDocument.OpenAsync(path);

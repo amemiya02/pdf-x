@@ -1,3 +1,4 @@
+using PdfX.Workspace.Commands;
 using PdfX.Workspace.Notes;
 
 namespace PdfX.Workspace.Tests;
@@ -23,13 +24,13 @@ internal static class NotesTests
             var h2 = store.AddHighlight("doc-1", new Highlight { PageIndex = 0, Text = "second", Rects = [new RectF(1, 2, 3, 4), new RectF(1, 16, 3, 4)] });
             T.True(Guid.TryParse(h2.Id, out _), "id assigned");
             T.True(h2.CreatedUtc != default);
-            T.True(store.UpdateHighlight("doc-1", h1 with { Note = "edited", Color = HighlightColor.Blue }));
-            T.True(!store.UpdateHighlight("doc-1", h1 with { Id = "nope" }));
+            T.True(store.UpdateHighlight("doc-1", h1.Id, h => h with { Note = "edited", Color = HighlightColor.Blue }) is { Note: "edited" });
+            T.True(store.UpdateHighlight("doc-1", "nope", h => h) is null);
             T.True(store.RemoveHighlight("doc-1", h2.Id));
             T.True(!store.RemoveHighlight("doc-1", h2.Id));
             var h3 = store.AddHighlight("doc-1", Highlight.Create(5, 0, 3, [new RectF(0, 0, 1, 1)], "third"));
             store.SetMark("doc-1", 'a', new MarkPosition(3, 10, 20, 1.5));
-            store.SetMark("doc-1", 'B', new MarkPosition(9, 0, 50, 2));
+            store.SetGlobalMark('B', Path.Combine(root, "paper.pdf"), "doc-1", new MarkPosition(9, 0, 50, 2));
             T.Seq([NotesChangeKind.HighlightAdded, NotesChangeKind.HighlightAdded, NotesChangeKind.HighlightUpdated, NotesChangeKind.HighlightRemoved,
                    NotesChangeKind.HighlightAdded, NotesChangeKind.MarkSet, NotesChangeKind.GlobalMarkSet], events);
 
@@ -42,6 +43,9 @@ internal static class NotesTests
             threw = false;
             try { await store.LoadAsync("..\\evil", "x.pdf"); } catch (ArgumentException) { threw = true; }
             T.True(threw, "path traversal id rejected");
+            threw = false;
+            try { store.SetMark("doc-1", 'B', default); } catch (ArgumentOutOfRangeException) { threw = true; }
+            T.True(threw, "global marks are set with their path");
 
             // Snapshot isolation.
             T.Eq(0, notes.Highlights.Count);
@@ -64,9 +68,8 @@ internal static class NotesTests
             T.True(!fresh.TryGetMark("doc-1", 'z', out _));
             T.True(fresh.TryGetGlobalMark('B', out var gb));
             T.Eq(Path.Combine(root, "paper.pdf"), gb.FilePath);
+            T.Eq("doc-1", gb.DocumentId);
             T.Eq(9, gb.Position.PageIndex);
-            T.True(fresh.TryGetMark("doc-1", 'B', out var mb) && mb.PageIndex == 9, "uppercase mark visible from its own doc");
-            T.True(!fresh.TryGetMark("doc-2", 'B', out _));
         });
 
         T.Add("notes: moved document updates FilePath", async () =>
@@ -139,6 +142,21 @@ internal static class NotesTests
             T.Eq(actual, MarkdownExporter.Export(notes, "Attention Is All You Need"), "deterministic");
         });
 
+        T.Add("markdown: detached highlights come last, in their own section", () =>
+        {
+            var notes = new DocumentNotes
+            {
+                Highlights =
+                [
+                    new Highlight { Id = "1", PageIndex = 0, Text = "gone", Note = "why", Detached = true },
+                    new Highlight { Id = "2", PageIndex = 3, Text = "here", Color = HighlightColor.Blue },
+                    new Highlight { Id = "3", PageIndex = 7, Text = "gone too", Detached = true },
+                ],
+            };
+            T.Eq("# t\n\n## Page 4\n\n> here #blue\n\n## No longer in the document\n\n> gone\n\nwhy\n\n> gone too\n",
+                MarkdownExporter.Export(notes, "t"));
+        });
+
         T.Add("markdown: empty + title fallback", () =>
         {
             T.Eq("# paper\n\n_No highlights._\n", MarkdownExporter.Export(new DocumentNotes { FilePath = @"C:\a\paper.pdf" }, ""));
@@ -150,7 +168,34 @@ internal static class NotesTests
             T.Eq("Self-Attention", MarkdownExporter.CollapseText("Self-\nAttention"));
             T.Eq("pages 3- 4", MarkdownExporter.CollapseText("pages 3-\n 4"));
             T.Eq("a b", MarkdownExporter.CollapseText("\t a \r\n\r\n b \n"));
-            T.Eq("中文 混排", MarkdownExporter.CollapseText("中文\n混排"));
+            T.Eq("中文混排", MarkdownExporter.CollapseText("中文\r\n混排"));
+            T.Eq("中文 混排", MarkdownExporter.CollapseText("中文 混排"), "a space within a line was meant");
+            T.Eq("ひらがなカタカナ", MarkdownExporter.CollapseText("ひらがな \n カタカナ"));
+            T.Eq("使用 PDF 阅读，see", MarkdownExporter.CollapseText("使用\nPDF\n阅读，\nsee"));
+            T.Eq("한국어 문장", MarkdownExporter.CollapseText("한국어\n문장"), "Korean separates words");
+            T.Eq("\U00020BB7\U00030000野", MarkdownExporter.CollapseText("\U00020BB7\n\U00030000\n野"), "rare ideographs");
+            T.Eq("every \U0001D465 \U0001D466 is", MarkdownExporter.CollapseText("every \U0001D465\n\U0001D466 is"), "mathematical letters are not ideographs");
+            T.Eq("great \U0001F600 \U0001F680", MarkdownExporter.CollapseText("great \U0001F600\n\U0001F680"));
+        });
+
+        T.Add("print: page ranges", () =>
+        {
+            Ranges("1-3, 5", 0, 1, 2, 4);
+            Ranges(" 2 - 4 ", 1, 2, 3);
+            Ranges("8-", 7, 8, 9);
+            Ranges("-2", 0, 1);
+            Ranges("3-1", 2, 1, 0);
+            Ranges("4 4,4", 3, 3, 3);
+            Ranges("1，3；5—6", 0, 2, 4, 5);
+            foreach (string bad in new[] { "", " ", ",", "-", "0", "11", "9-11", "1-2-3", "a", "+1", "1.5", "99999999999" })
+                T.True(!PageRanges.TryParse(bad, 10, out _), $"'{bad}' was accepted");
+            T.True(!PageRanges.TryParse("1", 0, out _));
+
+            static void Ranges(string text, params int[] expected)
+            {
+                T.True(PageRanges.TryParse(text, 10, out var pages), $"'{text}' was refused");
+                T.Seq(expected, pages, text);
+            }
         });
     }
 }

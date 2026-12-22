@@ -17,6 +17,15 @@ internal static unsafe partial class Pdfium
 
     public const int FPDF_ANNOT = 0x01;
     public const int FPDF_LCD_TEXT = 0x02;
+    public const int FPDF_PRINTING = 0x800;
+
+    public const int FORMTYPE_NONE = 0;
+    public const int FLAT_PRINT = 1;
+    public const uint FPDF_NO_INCREMENTAL = 1 << 1;
+
+    public const int FPDF_ANNOT_HIGHLIGHT = 9;
+    public const int FPDF_ANNOT_FLAG_PRINT = 1 << 2;
+    public const int FPDFANNOT_COLORTYPE_Color = 0;
 
     public const int FPDFBitmap_BGRA = 4;
 
@@ -58,6 +67,38 @@ internal static unsafe partial class Pdfium
         public float width, height;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FS_QUADPOINTSF
+    {
+        // Top-left, top-right, bottom-left, bottom-right, in page user space.
+        public float x1, y1, x2, y2, x3, y3, x4, y4;
+    }
+
+    /// <summary>
+    /// Version 1 of the structure as compiled without XFA; the fields after <c>xfa_disabled</c> are
+    /// only read by version 2 and stay zero. Every callback may be null for a display-only viewer.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FPDF_FORMFILLINFO
+    {
+        public int version;
+        public nint Release, FFI_Invalidate, FFI_OutputSelectedRect, FFI_SetCursor, FFI_SetTimer, FFI_KillTimer,
+            FFI_GetLocalTime, FFI_OnChange, FFI_GetPage, FFI_GetCurrentPage, FFI_GetRotation, FFI_ExecuteNamedAction,
+            FFI_SetTextFieldFocus, FFI_DoURIAction, FFI_DoGoToAction, m_pJsPlatform;
+        public int xfa_disabled;
+        public nint FFI_DisplayCaret, FFI_GetCurrentPageIndex, FFI_SetCurrentPage, FFI_GotoURL, FFI_GetPageViewRect,
+            FFI_PageEvent, FFI_PopupMenu, FFI_OpenFile, FFI_EmailTo, FFI_UploadTo, FFI_GetPlatform, FFI_GetLanguage,
+            FFI_DownloadFromURL, FFI_PostRequestURL, FFI_PutRequestURL, FFI_OnFocusChange, FFI_DoURIActionWithKeyboardModifier;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FPDF_FILEWRITE
+    {
+        public int version;
+        public delegate* unmanaged<FPDF_FILEWRITE*, void*, uint, int> WriteBlock;
+        public nint Target; // ours: PDFium only looks at the fields above
+    }
+
     // fpdfview.h
     [LibraryImport(Lib)] public static partial void FPDF_InitLibraryWithConfig(FPDF_LIBRARY_CONFIG* config);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
@@ -78,6 +119,35 @@ internal static unsafe partial class Pdfium
     [LibraryImport(Lib)] public static partial void FPDFBitmap_Destroy(nint bitmap);
     [LibraryImport(Lib)]
     public static partial void FPDF_RenderPageBitmapWithMatrix(nint bitmap, nint page, FS_MATRIX* matrix, FS_RECTF* clipping, int flags);
+
+    [LibraryImport(Lib)]
+    public static partial int FPDF_RenderPage(nint hdc, nint page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
+    [LibraryImport(Lib)] public static partial int FPDF_GetFileVersion(nint document, int* version);
+    [LibraryImport(Lib)] public static partial uint FPDF_GetDocPermissions(nint document);
+    [LibraryImport(Lib)] public static partial int FPDF_GetSecurityHandlerRevision(nint document);
+
+    // fpdf_formfill.h
+    [LibraryImport(Lib)] public static partial int FPDF_GetFormType(nint document);
+    [LibraryImport(Lib)] public static partial nint FPDFDOC_InitFormFillEnvironment(nint document, FPDF_FORMFILLINFO* info);
+    [LibraryImport(Lib)] public static partial void FPDFDOC_ExitFormFillEnvironment(nint form);
+    [LibraryImport(Lib)] public static partial void FORM_OnAfterLoadPage(nint page, nint form);
+    [LibraryImport(Lib)] public static partial void FORM_OnBeforeClosePage(nint page, nint form);
+    [LibraryImport(Lib)]
+    public static partial void FPDF_FFLDraw(nint form, nint bitmap, nint page, int startX, int startY, int sizeX, int sizeY, int rotate, int flags);
+
+    // fpdf_flatten.h, fpdf_save.h
+    [LibraryImport(Lib)] public static partial int FPDFPage_Flatten(nint page, int flag);
+    [LibraryImport(Lib)] public static partial int FPDF_SaveAsCopy(nint document, FPDF_FILEWRITE* fileWrite, uint flags);
+
+    // fpdf_annot.h
+    [LibraryImport(Lib)] public static partial nint FPDFPage_CreateAnnot(nint page, int subtype);
+    [LibraryImport(Lib)] public static partial void FPDFPage_CloseAnnot(nint annot);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_SetColor(nint annot, int type, uint r, uint g, uint b, uint a);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_AppendAttachmentPoints(nint annot, FS_QUADPOINTSF* quad);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_SetRect(nint annot, FS_RECTF* rect);
+    [LibraryImport(Lib)] public static partial int FPDFAnnot_SetFlags(nint annot, int flags);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int FPDFAnnot_SetStringValue(nint annot, string key, [MarshalAs(UnmanagedType.LPWStr)] string value);
 
     // fpdf_edit.h
     [LibraryImport(Lib)] public static partial int FPDFPage_GetRotation(nint page);
@@ -117,4 +187,5 @@ internal static unsafe partial class Pdfium
     [LibraryImport(Lib)] public static partial nint FPDFBookmark_GetAction(nint bookmark);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial uint FPDF_GetMetaText(nint document, string tag, void* buffer, uint bufLen);
+    [LibraryImport(Lib)] public static partial uint FPDF_GetPageLabel(nint document, int pageIndex, void* buffer, uint bufLen);
 }

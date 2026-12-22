@@ -11,6 +11,7 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _window = new HostWindow(Environment.GetCommandLineArgs().Skip(1).ToArray());
-        _window.Activate();
+        if (Environment.GetCommandLineArgs().Contains("--selftest")) _window.AppWindow.Show(activateWindow: false);
+        else _window.Activate();
     }
 }

@@ -21,3 +21,6 @@ global using SessionAnchor = PdfX.Workspace.Session.ViewAnchor;
 
 // Microsoft.UI.Xaml.Controls also has a ZoomMode; in this app the name always means the viewer's.
 global using ZoomMode = PdfX.Viewer.ZoomMode;
+
+// Native AOT keeps the type a WinRT object is cast to only where this says so; see Resource.cs.
+global using DynamicWindowsRuntimeCastAttribute = WinRT.DynamicWindowsRuntimeCastAttribute;

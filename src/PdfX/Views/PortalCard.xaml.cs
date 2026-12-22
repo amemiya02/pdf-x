@@ -23,18 +23,21 @@ public sealed partial class PortalCard : UserControl
     private Point _cardOrigin;
     private Size _sizeOrigin;
 
-    public PortalCard(PdfDocument document, LinkEventArgs link, PageAppearance appearance)
+    public PortalCard(PdfDocument document, LinkEventArgs link, PageAppearance appearance, string pageLabel, PageRotation rotation)
     {
         InitializeComponent();
         Destination = link.Destination;
         FocusRect = link.FocusRect;
 
-        string page = Strings.PageNumber(link.Destination.PageIndex + 1);
+        string page = Strings.PageNamed(pageLabel);
         Caption.Text = string.IsNullOrEmpty(link.Label) ? page : $"{link.Label}  ·  {page}";
 
         _viewport = new PdfViewport { IsCompact = true, Appearance = appearance, IsTabStop = false };
         _viewport.Document = document;
-        _viewport.RestoreAnchor(InitialView(document, link));
+        _viewport.Rotation = rotation;
+        // On turned pages "just above, past the margins" means something else: show the full width.
+        if (rotation == PageRotation.None) _viewport.RestoreAnchor(InitialView(document, link));
+        else _viewport.GoTo(link.Destination, animate: false);
         Body.Child = _viewport;
 
         Motion.AttachEntrance(this, new Vector2(0, 6), fromScale: 0.97f);
@@ -82,6 +85,9 @@ public sealed partial class PortalCard : UserControl
         set => _viewport.Appearance = value;
     }
 
+    /// <summary>Shows the same place in a newer version of the file.</summary>
+    public void ReplaceDocument(PdfDocument document) => _viewport.ReplaceDocument(document);
+
     public void Dispose() => _viewport.Close();
 
     private void Pin()
@@ -100,6 +106,7 @@ public sealed partial class PortalCard : UserControl
     // intent to keep it, so it pins itself.
     private Point RootPosition(PointerRoutedEventArgs e) => e.GetCurrentPoint(XamlRoot?.Content as UIElement).Position;
 
+    [DynamicWindowsRuntimeCast(typeof(FrameworkElement))]
     private void Header_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (e.OriginalSource is FrameworkElement { Parent: not null } source && FindAncestorButton(source)) return;
@@ -109,6 +116,7 @@ public sealed partial class PortalCard : UserControl
         _cardOrigin = new Point(Canvas.GetLeft(this), Canvas.GetTop(this));
     }
 
+    [DynamicWindowsRuntimeCast(typeof(Microsoft.UI.Xaml.Controls.Primitives.ButtonBase))]
     private static bool FindAncestorButton(DependencyObject? node)
     {
         for (; node is not null; node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
@@ -119,6 +127,7 @@ public sealed partial class PortalCard : UserControl
         return false;
     }
 
+    [DynamicWindowsRuntimeCast(typeof(FrameworkElement))]
     private void Header_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!_dragging) return;

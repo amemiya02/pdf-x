@@ -11,13 +11,15 @@ public sealed class SessionStore
 {
     private readonly object _gate = new();
     private readonly DebouncedSaver _saver;
+    /// <summary>What the file was like when it was last read or written.</summary>
+    private JsonFileStatus _file;
     private byte[]? _pending;
 
     /// <summary>Creates a store for <c>&lt;rootDirectory&gt;\session.json</c>.</summary>
-    public SessionStore(string rootDirectory, TimeSpan? saveDelay = null)
+    public SessionStore(string rootDirectory, TimeSpan? saveDelay = null, SaveMonitor? monitor = null)
     {
         FilePath = Path.Combine(rootDirectory, "session.json");
-        _saver = new DebouncedSaver(Write, saveDelay ?? WorkspacePaths.DefaultSaveDelay);
+        _saver = new DebouncedSaver(Write, saveDelay ?? WorkspacePaths.DefaultSaveDelay, monitor);
     }
 
     /// <summary>Full path of the session file.</summary>
@@ -26,8 +28,8 @@ public sealed class SessionStore
     /// <summary>Reads the last saved session. Returns an empty session if missing, corrupt or from a newer version. Never throws.</summary>
     public SessionState Load()
     {
-        var state = VersionedJsonFile.TryLoad(FilePath, WorkspaceJsonContext.Default.SessionState, SessionState.CurrentSchemaVersion)
-                    ?? new SessionState();
+        _file = VersionedJsonFile.Load(FilePath, WorkspaceJsonContext.Default.SessionState, SessionState.CurrentSchemaVersion, out var stored);
+        var state = stored ?? new SessionState();
         state.Normalize();
         return state;
     }
@@ -43,14 +45,14 @@ public sealed class SessionStore
         _saver.Schedule();
     }
 
-    /// <summary>Writes a pending save immediately.</summary>
-    public Task FlushAsync() => _saver.FlushAsync();
+    /// <summary>Writes a pending save immediately, trying again for <paramref name="retryFor"/> if that fails.</summary>
+    public Task FlushAsync(TimeSpan retryFor = default) => _saver.FlushAsync(retryFor);
 
     private void Write()
     {
         byte[]? bytes;
         lock (_gate) bytes = _pending;
         if (bytes is not null)
-            AtomicFile.WriteAllBytes(FilePath, bytes);
+            VersionedJsonFile.Write(FilePath, bytes, ref _file);
     }
 }

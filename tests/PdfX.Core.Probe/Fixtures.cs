@@ -117,6 +117,66 @@ internal static class Fixtures
         w.Save(path, catalog, info: null, encrypt, id);
     }
 
+    /// <summary>
+    /// A text document with one string per line and page, for the checks that edit and rebuild a file.
+    /// Pages are numbered i, ii and then from 1, and the information dictionary is filled in.
+    /// </summary>
+    public static void WriteLines(string path, params string[][] pageLines)
+    {
+        var w = new PdfWriter();
+        int catalog = w.Reserve(), pages = w.Reserve(), font = w.Reserve();
+        w.Set(font, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+        var kids = new List<int>();
+        foreach (var lines in pageLines)
+        {
+            int page = w.Reserve();
+            AddPage(w, page, pages, $"<< /Font << /F1 {font} 0 R >> >>", string.Concat(lines.Select((l, i) => Text(72, 740 - 14 * i, l))));
+            kids.Add(page);
+        }
+        w.Set(pages, $"<< /Type /Pages /Kids [{string.Join(" ", kids.Select(k => $"{k} 0 R"))}] /Count {kids.Count} >>");
+        w.Set(catalog, $"<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >> >>");
+        int info = w.Add("<< /Title (Lines) /Producer (Probe) /Keywords (a, b) /CreationDate (D:20240229133015+08'00') /ModDate (D:2025) >>");
+        w.Save(path, catalog, info);
+    }
+
+    /// <summary>A page of thousands of separate strokes, which takes long enough to draw to be interrupted.</summary>
+    public static void WriteHeavy(string path)
+    {
+        var w = new PdfWriter();
+        int catalog = w.Reserve(), pages = w.Reserve(), page = w.Reserve();
+        var random = new Random(1);
+        var strokes = new StringBuilder();
+        for (int i = 0; i < 60_000; i++)
+            strokes.Append($"{random.Next(612)} {random.Next(792)} m {random.Next(612)} {random.Next(792)} l S\n");
+        AddPage(w, page, pages, "<< >>", strokes.ToString());
+        w.Set(pages, $"<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>");
+        w.Set(catalog, $"<< /Type /Catalog /Pages {pages} 0 R >>");
+        w.Save(path, catalog, null);
+    }
+
+    /// <summary>
+    /// A filled-in AcroForm: a text field and a ticked box that carry their own appearances, and a
+    /// field with only a value. <paramref name="needAppearances"/> asks the reader to redraw them all.
+    /// </summary>
+    public static void WriteForm(string path, bool needAppearances)
+    {
+        var w = new PdfWriter();
+        int catalog = w.Reserve(), pages = w.Reserve(), font = w.Reserve(), page = w.Reserve();
+        w.Set(font, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+        int Form(string box, string content) => w.AddStream(
+            $"/Type /XObject /Subtype /Form /BBox {box} /Resources << /Font << /F1 {font} 0 R >> >>", Encoding.Latin1.GetBytes(content));
+
+        int textLook = Form("[0 0 200 20]", "/Tx BMC q 0 g 0 0 200 20 re f Q EMC");
+        int on = Form("[0 0 20 20]", "0 g 0 0 20 20 re f"), off = Form("[0 0 20 20]", "");
+        int text = w.Add($"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /DA (/F1 12 Tf 0 g) /F 4 /P {page} 0 R /Rect [100 700 300 720] /AP << /N {textLook} 0 R >> >>");
+        int box = w.Add($"<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /AS /Yes /F 4 /P {page} 0 R /Rect [100 650 120 670] /AP << /N << /Yes {on} 0 R /Off {off} 0 R >> >> >>");
+        int bare = w.Add($"<< /Type /Annot /Subtype /Widget /FT /Tx /T (city) /V (MMMMMMMM) /DA (/F1 16 Tf 0 g) /F 4 /P {page} 0 R /Rect [100 600 300 620] >>");
+        AddPage(w, page, pages, $"<< /Font << /F1 {font} 0 R >> >>", Text(72, 740, "A form"), $"/Annots [{text} 0 R {box} 0 R {bare} 0 R]");
+        w.Set(pages, $"<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>");
+        w.Set(catalog, $"<< /Type /Catalog /Pages {pages} 0 R /AcroForm << /Fields [{text} 0 R {box} 0 R {bare} 0 R] /NeedAppearances {(needAppearances ? "true" : "false")} /DR << /Font << /F1 {font} 0 R >> >> /DA (/F1 12 Tf 0 g) >> >>");
+        w.Save(path, catalog, info: null);
+    }
+
     private static void AddPage(PdfWriter w, int pageObject, int parent, string resources, string content, string extra = "")
     {
         int stream = w.AddStream("", Encoding.Latin1.GetBytes(content));

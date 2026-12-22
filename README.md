@@ -33,9 +33,13 @@ with your tabs, a sidebar, and the document. No toolbar, no status bar.
 - **Keyboard-first.** Command palette (`Ctrl+K`), optional Vim keys and link hints, alongside
   ordinary mouse and touchpad use.
 - **Made for reading.** Single or two-page spreads (with the cover alone, like a book), split
-  view, reading ruler, Sepia and Night paper, and highlights with notes you can export as Markdown.
+  view, reading ruler, Sepia and Night paper.
+- **Highlights that stay put.** Add notes, export them as Markdown, or save a copy of the PDF with
+  them inside. If the file changes, highlights are found again by their text.
 - **Picks up where you left off.** Tabs, positions and zoom come back on the next launch.
-- **LaTeX-friendly.** SyncTeX in both directions.
+- **LaTeX-friendly.** Documents reload in place when you rebuild them, with SyncTeX in both
+  directions.
+- **The rest of the job.** Printing, presenting, rotating, filled-in forms and printed page numbers.
 - **Updates itself** with one click, verified against the checksum GitHub publishes.
 - **English and 简体中文**, following Windows by default.
 
@@ -71,10 +75,15 @@ pdf-x.exe paper.pdf --page 12
 | `Ctrl+G` | Go to page |
 | `Ctrl+B` | Sidebar |
 | `Ctrl+H` | Highlight the selection |
+| `Ctrl+P` | Print |
+| `Ctrl+S` | Save a copy |
 | `Ctrl+\` | Split view |
 | `Ctrl+0` / `Ctrl+2` | Fit page / fit width |
 | `Alt+←` / `Alt+→` | Back / forward |
-| `F11` | Full screen |
+| `Ctrl+]` / `Ctrl+[` | Rotate right / left |
+| `Ctrl+Shift+T` | Reopen a closed tab |
+| `F5` / `F11` | Present / full screen |
+| `Ctrl+,` | Settings |
 
 With Vim keys on: `j`/`k` scroll, `gg`/`G` first/last page, `/` find, `f` link hints, `m`/`'`
 marks. Press `F1` in the app for the full list.

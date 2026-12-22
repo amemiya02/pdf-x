@@ -7,7 +7,7 @@ namespace PdfX.Viewer;
 /// Cache key. <see cref="Scale"/> is device pixels per DIP × 1000 for tiles, or
 /// <see cref="TileCache.PreviewScale"/> for the low-resolution whole-page preview.
 /// </summary>
-internal readonly record struct TileKey(PdfDocument Doc, int Page, int Scale, int X, int Y);
+internal readonly record struct TileKey(PdfDocument Doc, int Page, PageRotation Rotation, int Scale, int X, int Y);
 
 /// <summary>
 /// Process-wide LRU of GPU bitmaps shared by every viewport and document, bounded by a byte budget.
@@ -108,7 +108,16 @@ internal static class TileCache
         foreach (var b in all) SafeDispose(b);
     }
 
-    public static void RemoveDocument(PdfDocument doc)
+    public static void RemoveDocument(PdfDocument doc) => Remove(doc, 0, -1);
+
+    /// <summary>Drops the bitmaps of all other pages of a document, unless another viewer shows it as well.</summary>
+    public static void KeepPages(PdfDocument doc, int first, int last)
+    {
+        lock (Gate) if (ViewerCounts.GetValueOrDefault(doc) > 1) return;
+        Remove(doc, first, last);
+    }
+
+    private static void Remove(PdfDocument doc, int keepFirst, int keepLast)
     {
         List<CanvasBitmap> gone = [];
         lock (Gate)
@@ -117,7 +126,7 @@ internal static class TileCache
             while (node != null)
             {
                 var next = node.Next;
-                if (ReferenceEquals(node.Value.Key.Doc, doc))
+                if (ReferenceEquals(node.Value.Key.Doc, doc) && (node.Value.Key.Page < keepFirst || node.Value.Key.Page > keepLast))
                 {
                     Lru.Remove(node);
                     Map.Remove(node.Value.Key);

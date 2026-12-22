@@ -61,11 +61,11 @@
                                     Visibility="{x:Bind IsCurrent, Mode=OneWay}"/>
                         </Grid>
                         <Grid Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <TextBlock Text="{x:Bind Label}" Style="{StaticResource NumericCaptionText}"/>
+                            <TextBlock Text="{x:Bind Label, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"/>
                             <Border CornerRadius="8" Padding="7,0,7,1" Margin="-7,0"
                                     Background="{ThemeResource AccentFillColorDefaultBrush}"
                                     Visibility="{x:Bind IsCurrent, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind Label}" FontSize="12" Typography.NumeralAlignment="Tabular"
+                                <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="12" Typography.NumeralAlignment="Tabular"
                                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
                             </Border>
                         </Grid>
@@ -110,11 +110,11 @@
                       ItemsSource="{x:Bind ViewModel.ActiveTab.Highlights, Mode=OneWay}"
                       ItemContainerStyle="{StaticResource PlainListItem}"
                       SelectionMode="None" IsItemClickEnabled="True" ItemClick="Highlight_ItemClick"
+                      ContextRequested="Highlight_ContextRequested"
                       AutomationProperties.Name="{x:Bind local:Strings.Highlights}">
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="vm:HighlightItem">
-                        <Grid Padding="10,8,10,9" ColumnSpacing="10" Background="Transparent"
-                              ContextRequested="Highlight_ContextRequested">
+                        <Grid Padding="10,8,10,9" ColumnSpacing="10" Background="Transparent">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="3"/>
                                 <ColumnDefinition Width="*"/>
@@ -126,8 +126,11 @@
                                 <TextBlock Text="{x:Bind Note, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" MaxLines="6"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            Visibility="{x:Bind HasNote, Mode=OneWay}"/>
-                                <TextBlock Text="{x:Bind PageText}" Style="{StaticResource NumericCaptionText}"
+                                <TextBlock Text="{x:Bind PageText, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                <TextBlock Text="{x:Bind local:Strings.DetachedHighlight}" Style="{StaticResource CaptionText}"
+                                           TextWrapping="Wrap" Visibility="{x:Bind IsDetached}"
+                                           Foreground="{ThemeResource SystemFillColorCautionBrush}"/>
                             </StackPanel>
                         </Grid>
                     </DataTemplate>

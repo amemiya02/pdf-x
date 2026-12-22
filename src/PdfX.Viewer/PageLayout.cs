@@ -8,7 +8,8 @@ namespace PdfX.Viewer;
 /// (<see cref="PageSpread.Single"/>) or two facing pages. In a spread the pages of a row meet at a
 /// spine down the middle of the layout, so left-hand and right-hand pages line up from row to row
 /// even when their sizes differ; a row's pages share its top edge. Row tops are a prefix-sum
-/// array, so lookups are a binary search.
+/// array, so lookups are a binary search. This is the only place that knows about
+/// <see cref="Rotation"/>: positions on a page go in and out in points of the page as it is stored.
 /// </summary>
 internal sealed class PageLayout
 {
@@ -20,17 +21,17 @@ internal sealed class PageLayout
     private readonly double[] _lefts;
     private readonly double[] _widths;
     private readonly double[] _heights;
-    private readonly float[] _ptWidths;
+    private readonly float[] _ptWidths;   // of the page as stored; _widths/_heights are as turned
     private readonly float[] _ptHeights;
     private readonly int[] _rowOf;        // page → row
     private readonly int[] _rowStart;     // row → first page
     private readonly double[] _rowTops;   // row → top
     private readonly double[] _rowHeights;
 
-    public PageLayout(IReadOnlyList<PdfSize> sizes, double padding, double gap, PageSpread spread)
+    public PageLayout(IReadOnlyList<PdfSize> sizes, double padding, double gap, PageSpread spread, PageRotation rotation = PageRotation.None)
     {
         int n = sizes.Count;
-        Count = n; Padding = padding; Gap = gap; Spread = n < 2 ? PageSpread.Single : spread;
+        Count = n; Padding = padding; Gap = gap; Spread = n < 2 ? PageSpread.Single : spread; Rotation = rotation;
         _lefts = new double[n]; _widths = new double[n]; _heights = new double[n];
         _ptWidths = new float[n]; _ptHeights = new float[n]; _rowOf = new int[n];
 
@@ -40,7 +41,7 @@ internal sealed class PageLayout
             float pw = sizes[i].Width > 0 ? sizes[i].Width : 612f;
             float ph = sizes[i].Height > 0 ? sizes[i].Height : 792f;
             _ptWidths[i] = pw; _ptHeights[i] = ph;
-            double w = pw * DipPerPt, h = ph * DipPerPt;
+            double w = TurnedWidthPt(i) * DipPerPt, h = TurnedHeightPt(i) * DipPerPt;
             _widths[i] = w; _heights[i] = h;
             maxW = Math.Max(maxW, w); maxH = Math.Max(maxH, h);
             if (IsRightHand(i)) maxRightW = Math.Max(maxRightW, w); else maxLeftW = Math.Max(maxLeftW, w);
@@ -86,10 +87,45 @@ internal sealed class PageLayout
         Height = n == 0 ? 0 : y + padding;
     }
 
+    /// <summary>
+    /// The rows for a presentation: the one holding <paramref name="page"/> centred on a surface that
+    /// fills the viewport at <see cref="FittedZoom"/>, its pages touching. The other rows lie outside
+    /// the surface, in order, so lookups by height keep working and no neighbour can ever show.
+    /// </summary>
+    private PageLayout(PageLayout rows, int page, double viewportWidth, double viewportHeight)
+    {
+        Count = rows.Count; Spread = rows.Spread; Rotation = rows.Rotation;
+        MaxPageWidth = rows.MaxPageWidth; MaxPageHeight = rows.MaxPageHeight;
+        _widths = rows._widths; _heights = rows._heights; _ptWidths = rows._ptWidths; _ptHeights = rows._ptHeights;
+        _rowOf = rows._rowOf; _rowStart = rows._rowStart; _rowHeights = rows._rowHeights;
+
+        FittedZoom = rows.RowZoom(page, viewportWidth, viewportHeight);
+        Width = viewportWidth / FittedZoom; Height = viewportHeight / FittedZoom;
+        Gap = Height;
+        _lefts = new double[Count];
+        for (int r = 0; r < _rowStart.Length; r++)
+        {
+            double x = (Width - RowWidth(r)) * 0.5;
+            for (int i = _rowStart[r]; i < RowEnd(r); i++) { _lefts[i] = x; x += _widths[i]; }
+        }
+        int shown = _rowOf[page];
+        _rowTops = new double[_rowStart.Length];
+        _rowTops[shown] = (Height - _rowHeights[shown]) * 0.5;
+        for (int r = shown - 1; r >= 0; r--) _rowTops[r] = _rowTops[r + 1] - Gap - _rowHeights[r];
+        for (int r = shown + 1; r < _rowTops.Length; r++) _rowTops[r] = _rowTops[r - 1] + _rowHeights[r - 1] + Gap;
+    }
+
+    public PageLayout Present(int page, double viewportWidth, double viewportHeight) => new(this, page, viewportWidth, viewportHeight);
+
     public int Count { get; }
     public double Padding { get; }
     public double Gap { get; }
     public PageSpread Spread { get; }
+    public PageRotation Rotation { get; }
+    /// <summary>The pages lie on their side: page x runs down or up the screen.</summary>
+    public bool IsSideways => Rotation is PageRotation.Quarter or PageRotation.ThreeQuarter;
+    /// <summary>Zoom at which a presentation layout fills the viewport.</summary>
+    public double FittedZoom { get; } = 1;
     public double Width { get; }
     public double Height { get; }
     public double MaxPageWidth { get; }
@@ -105,13 +141,27 @@ internal sealed class PageLayout
 
     private int RowEnd(int r) => r + 1 < _rowStart.Length ? _rowStart[r + 1] : Count;
 
+    private double RowWidth(int r)
+    {
+        double w = 0;
+        for (int i = _rowStart[r]; i < RowEnd(r); i++) w += _widths[i];
+        return w;
+    }
+
+    /// <summary>Zoom at which the row holding page <paramref name="i"/> just fits, its pages touching. A ScrollViewer goes no lower than 0.1.</summary>
+    public double RowZoom(int i, double viewportWidth, double viewportHeight)
+        => Math.Max(0.1, Math.Min(viewportWidth / RowWidth(_rowOf[i]), viewportHeight / RowHeight(i)));
+
     public double Top(int i) => _rowTops[_rowOf[i]];
     public double Bottom(int i) => Top(i) + _heights[i];
     public double Left(int i) => _lefts[i];
     public double PageWidth(int i) => _widths[i];
     public double PageHeight(int i) => _heights[i];
+    /// <summary>Size of the page as stored, which page coordinates refer to. For the size on screen see <see cref="TurnedWidthPt"/>.</summary>
     public float PageWidthPt(int i) => _ptWidths[i];
     public float PageHeightPt(int i) => _ptHeights[i];
+    public float TurnedWidthPt(int i) => IsSideways ? _ptHeights[i] : _ptWidths[i];
+    public float TurnedHeightPt(int i) => IsSideways ? _ptWidths[i] : _ptHeights[i];
 
     public Rect PageRect(int i) => new(_lefts[i], Top(i), _widths[i], _heights[i]);
 
@@ -176,12 +226,33 @@ internal sealed class PageLayout
     }
 
     public PdfPoint ToPage(int i, Point content)
-        => new((float)((content.X - Left(i)) * PtPerDip), (float)((content.Y - Top(i)) * PtPerDip));
+    {
+        double x = (content.X - Left(i)) * PtPerDip, y = (content.Y - Top(i)) * PtPerDip;
+        (x, y) = Rotation switch
+        {
+            PageRotation.Quarter => (y, _ptHeights[i] - x),
+            PageRotation.Half => (_ptWidths[i] - x, _ptHeights[i] - y),
+            PageRotation.ThreeQuarter => (_ptWidths[i] - y, x),
+            _ => (x, y),
+        };
+        return new((float)x, (float)y);
+    }
 
     public Point ToContent(int i, float x, float y)
-        => new(Left(i) + x * DipPerPt, Top(i) + y * DipPerPt);
+    {
+        (double tx, double ty) = Rotation switch
+        {
+            PageRotation.Quarter => ((double)_ptHeights[i] - y, x),
+            PageRotation.Half => ((double)_ptWidths[i] - x, (double)_ptHeights[i] - y),
+            PageRotation.ThreeQuarter => (y, (double)_ptWidths[i] - x),
+            _ => (x, y),
+        };
+        return new(Left(i) + tx * DipPerPt, Top(i) + ty * DipPerPt);
+    }
 
     public Rect ToContent(int i, PdfRect r)
-        => new(Left(i) + r.X * DipPerPt, Top(i) + r.Y * DipPerPt,
-               Math.Max(0, r.Width * DipPerPt), Math.Max(0, r.Height * DipPerPt));
+    {
+        Point a = ToContent(i, r.X, r.Y), b = ToContent(i, r.X + Math.Max(0, r.Width), r.Y + Math.Max(0, r.Height));
+        return new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y));
+    }
 }

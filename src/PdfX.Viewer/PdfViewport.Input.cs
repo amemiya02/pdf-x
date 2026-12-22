@@ -107,7 +107,7 @@ public sealed partial class PdfViewport
 
     // ───────────────────────────── input hookup ─────────────────────────────
 
-    private InputSystemCursor? _cursorArrow, _cursorIBeam, _cursorHand;
+    private InputSystemCursor? _cursorArrow, _cursorIBeam, _cursorHand, _cursorPan;
     private InputSystemCursorShape _cursorShape = InputSystemCursorShape.Arrow;
 
     private void HookInput()
@@ -140,6 +140,7 @@ public sealed partial class PdfViewport
         {
             InputSystemCursorShape.IBeam => _cursorIBeam ??= InputSystemCursor.Create(InputSystemCursorShape.IBeam),
             InputSystemCursorShape.Hand => _cursorHand ??= InputSystemCursor.Create(InputSystemCursorShape.Hand),
+            InputSystemCursorShape.SizeAll => _cursorPan ??= InputSystemCursor.Create(InputSystemCursorShape.SizeAll),
             _ => _cursorArrow ??= InputSystemCursor.Create(InputSystemCursorShape.Arrow),
         };
     }
@@ -168,7 +169,7 @@ public sealed partial class PdfViewport
     private bool _selDragging;
     private bool _selGestureChanged;
     private Point _lastDragViewportPoint;
-    private double _autoScrollVelocity;
+    private double _autoScrollX, _autoScrollY; // DIPs per second
 
     // click / link press tracking
     private long _lastClickTicks;
@@ -267,12 +268,14 @@ public sealed partial class PdfViewport
         return sb.ToString();
     }
 
-    public bool CopySelection()
+    /// <summary>Copies the selected text, passed through <paramref name="edit"/> if given. False when nothing is selected.</summary>
+    public bool CopySelection(Func<string, string>? edit = null)
     {
         if (!HasSelection) return false;
+        _copyEdit = edit;
         if (SelectionTextsComplete())
         {
-            SetClipboard(GetSelectedText());
+            SetClipboard(edit?.Invoke(GetSelectedText()) ?? GetSelectedText());
             return true;
         }
         // Some pages' text is still loading (e.g. Select All on a long document): copy once it arrives.
@@ -282,6 +285,7 @@ public sealed partial class PdfViewport
     }
 
     private bool _copyWhenComplete;
+    private Func<string, string>? _copyEdit;
     private int _selTextLoads;
 
     private static void SetClipboard(string text)
@@ -344,7 +348,7 @@ public sealed partial class PdfViewport
     {
         if (!_copyWhenComplete) return;
         _copyWhenComplete = false;
-        if (HasSelection) SetClipboard(GetSelectedText());
+        if (HasSelection) SetClipboard(_copyEdit?.Invoke(GetSelectedText()) ?? GetSelectedText());
     }
 
     private void InvalidateVisibleSelection()
@@ -496,6 +500,15 @@ public sealed partial class PdfViewport
         if (IsShowingLinkHints) CancelLinkHints();
 
         var content = pp.Position;
+        if (_presenting)
+        {
+            // A click follows a link or turns the page; nothing is selected while presenting.
+            _pressLink = HitLink(content);
+            _pressPending = true;
+            Capture(e.Pointer);
+            e.Handled = true;
+            return;
+        }
         long now = Stopwatch.GetTimestamp();
         var vpPoint = e.GetCurrentPoint(this).Position;
         if (now - _lastClickTicks <= DoubleClickTicks && Math.Abs(vpPoint.X - _lastClickPoint.X) <= 4 && Math.Abs(vpPoint.Y - _lastClickPoint.Y) <= 4)
@@ -589,7 +602,8 @@ public sealed partial class PdfViewport
 
         if (_pressPending)
         {
-            double z = _sv.ZoomFactor;
+            if (_presenting) return;
+            double z = ViewZoom;
             if (Math.Abs(content.X - _pressContent.X) * z > 4 || Math.Abs(content.Y - _pressContent.Y) * z > 4)
             {
                 // Drag started on a link: turn it into a text selection from the press point.
@@ -620,7 +634,7 @@ public sealed partial class PdfViewport
         var link = HitLink(content);
         UpdateHover(link);
         if (link != null) SetCursor(InputSystemCursorShape.Hand);
-        else if (IsOverText(content)) SetCursor(InputSystemCursorShape.IBeam);
+        else if (!_presenting && IsOverText(content)) SetCursor(InputSystemCursorShape.IBeam);
         else SetCursor(InputSystemCursorShape.Arrow);
     }
 
@@ -643,13 +657,14 @@ public sealed partial class PdfViewport
 
     private void UpdateAutoScroll()
     {
-        double y = _lastDragViewportPoint.Y, h = ViewportHeight;
-        double v = 0;
-        if (y < 0) v = -(Math.Min(-y, 200) + 10) * 12;
-        else if (y > h) v = (Math.Min(y - h, 200) + 10) * 12;
-        _autoScrollVelocity = v;
-        if (v != 0) EnsureRendering();
+        _autoScrollY = AutoScrollSpeed(_lastDragViewportPoint.Y, ViewportHeight);
+        // On pages lying on their side the next line of text is to the left or right, not below.
+        _autoScrollX = _layout.IsSideways && CanScrollHorizontally ? AutoScrollSpeed(_lastDragViewportPoint.X, ViewportWidth) : 0;
+        if (_autoScrollX != 0 || _autoScrollY != 0) EnsureRendering();
     }
+
+    private static double AutoScrollSpeed(double at, double length)
+        => at < 0 ? -(Math.Min(-at, 200) + 10) * 12 : at > length ? (Math.Min(at - length, 200) + 10) * 12 : 0;
 
     private void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs e)
     {
@@ -660,6 +675,12 @@ public sealed partial class PdfViewport
             var link = _pressLink;
             _pressLink = null;
             ReleaseCapture();
+            if (_presenting)
+            {
+                var over = HitLink(e.GetCurrentPoint(_canvas).Position);
+                if (link is null && over is null) NextPage();
+                if (link is null || !link.SameAs(over)) link = null;
+            }
             if (link != null)
             {
                 EndHover();
@@ -675,7 +696,7 @@ public sealed partial class PdfViewport
     private void FinishDrag()
     {
         _selDragging = false;
-        _autoScrollVelocity = 0;
+        _autoScrollX = _autoScrollY = 0;
         if (!HasSelection) { _hasSel = false; }
         if (_selGestureChanged && HasSelection) SelectionCompleted?.Invoke(this, null);
         _selGestureChanged = false;
@@ -694,20 +715,41 @@ public sealed partial class PdfViewport
         if (!_selDragging) EndHover();
     }
 
+    private bool _zoomedByCanvas; // the wheel message that is on its way to the ScrollViewer
+
     private void OnCanvasWheel(object sender, PointerRoutedEventArgs e)
     {
         if (_closed) return;
-        if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0) return;
         var pp = e.GetCurrentPoint(this);
         int delta = pp.Properties.MouseWheelDelta;
+        bool ctrl = (e.KeyModifiers & VirtualKeyModifiers.Control) != 0;
+        if (_presenting)
+        {
+            e.Handled = true;
+            // Ctrl+wheel is also how a touchpad reports a pinch.
+            if (!ctrl && !pp.Properties.IsHorizontalMouseWheel) TurnByWheel(delta, pp.Timestamp / 1000.0);
+            return;
+        }
+        if (!ctrl)
+        {
+            if (!ScrollsSideways(e.KeyModifiers) || pp.Properties.IsHorizontalMouseWheel) return;
+            e.Handled = true;
+            ScrollHorizontallyByLines(-3 * delta / 120.0);
+            return;
+        }
         if (delta == 0) return;
         e.Handled = true;
+        _zoomedByCanvas = true;
         double baseZoom = _zoomAnim ? _targetZoom : Zoom;
         double factor = Math.Pow(1.2, delta / 120.0);
         _zoomMode = ZoomMode.Custom;
         ZoomAround(baseZoom * factor, pp.Position, animate: true);
         QueueViewChanged();
     }
+
+    /// <summary>Shift turns the wheel sideways, when there is anything to see there.</summary>
+    private bool ScrollsSideways(VirtualKeyModifiers modifiers)
+        => (modifiers & (VirtualKeyModifiers.Shift | VirtualKeyModifiers.Control)) == VirtualKeyModifiers.Shift && CanScrollHorizontally;
 
     private void OnCanvasTapped(object sender, TappedRoutedEventArgs e)
     {
@@ -717,6 +759,77 @@ public sealed partial class PdfViewport
             e.Handled = true;
             ActivateLink(link);
         }
+        else if (_presenting)
+        {
+            e.Handled = true;
+            NextPage();
+        }
+    }
+
+    // ───────────────────────────── panning with the middle button ─────────────────────────────
+    //
+    // Handled on the whole control rather than the canvas, which is narrower than the view when zoomed out.
+    // The press itself is left alone, so that a middle click still means whatever it means to others.
+
+    private bool _panArmed, _panning;
+    private Point _panFrom;
+    private double _panX, _panY;
+
+    private void ArmPan(PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        var pp = e.GetCurrentPoint(this);
+        if (pp.Properties.IsMiddleButtonPressed) BeginPan(pp.Position);
+    }
+
+    private void OnAnyPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_panArmed || _closed) return;
+        var pp = e.GetCurrentPoint(this);
+        if (!pp.Properties.IsMiddleButtonPressed) { EndPan(); return; }
+        bool was = _panning;
+        PanTo(pp.Position);
+        if (_panning && !was) CapturePointer(e.Pointer);
+        if (_panning) e.Handled = true;
+    }
+
+    private void OnAnyPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_panning) e.Handled = true; // the end of a drag is not a click
+        EndPan();
+    }
+
+    internal void BeginPan(Point at)
+    {
+        if (!IsReady || _presenting) return;
+        _panArmed = true;
+        _panFrom = at;
+    }
+
+    internal void PanTo(Point at)
+    {
+        if (!_panArmed) return;
+        if (!_panning)
+        {
+            if (Math.Abs(at.X - _panFrom.X) <= 4 && Math.Abs(at.Y - _panFrom.Y) <= 4) return;
+            StopAnimations();
+            EndHover();
+            _panArmed = _panning = true;
+            _panFrom = at;
+            _panX = ViewX; _panY = ViewY;
+            SetCursor(InputSystemCursorShape.SizeAll);
+        }
+        var (x, y) = WithinLayout(_panX + _panFrom.X - at.X, _panY + _panFrom.Y - at.Y, ViewZoom);
+        _sv.ChangeView(x, y, null, true);
+    }
+
+    internal void EndPan()
+    {
+        bool was = _panning;
+        _panArmed = _panning = false;
+        if (!was) return;
+        ReleasePointerCaptures();
+        SetCursor(InputSystemCursorShape.Arrow);
     }
 
     private (int Page, PdfPoint Point)? HitPage(Point content, bool clampToPage)
@@ -777,33 +890,37 @@ public sealed partial class PdfViewport
     protected override void OnKeyDown(KeyRoutedEventArgs e)
     {
         if (_closed) { base.OnKeyDown(e); return; }
-        bool ctrl = IsDown(VirtualKey.Control), shift = IsDown(VirtualKey.Shift), alt = IsDown(VirtualKey.Menu);
-        bool handled = true;
+        if (HandleKey(e.Key, IsDown(VirtualKey.Control), IsDown(VirtualKey.Shift), IsDown(VirtualKey.Menu))) e.Handled = true;
+        else base.OnKeyDown(e);
+    }
 
+    internal bool HandleKey(VirtualKey key, bool ctrl, bool shift, bool alt)
+    {
         if (IsShowingLinkHints)
         {
-            if (e.Key == VirtualKey.Escape) { CancelLinkHints(); e.Handled = true; return; }
-            if (!ctrl && !alt && e.Key >= VirtualKey.A && e.Key <= VirtualKey.Z)
-            {
-                e.Handled = FeedLinkHintKey((char)('a' + (e.Key - VirtualKey.A)));
-                return;
-            }
+            if (key == VirtualKey.Escape) { CancelLinkHints(); return true; }
+            if (!ctrl && !alt && key >= VirtualKey.A && key <= VirtualKey.Z)
+                return FeedLinkHintKey((char)('a' + (key - VirtualKey.A)));
         }
+        if (_presenting) return !alt && HandlePresentationKey(key, ctrl, shift);
 
+        bool handled = true;
         if (ctrl && !alt)
         {
-            switch (e.Key)
+            switch (key)
             {
                 case VirtualKey.A: SelectAll(); break;
                 case VirtualKey.C: handled = CopySelection(); break;
                 case VirtualKey.Home: ScrollToStart(); break;
                 case VirtualKey.End: ScrollToEnd(); break;
+                case VirtualKey.Right: NextPage(); break;
+                case VirtualKey.Left: PreviousPage(); break;
                 default: handled = false; break;
             }
         }
         else if (!alt)
         {
-            switch (e.Key)
+            switch (key)
             {
                 case VirtualKey.Down: ScrollByLines(3); break;
                 case VirtualKey.Up: ScrollByLines(-3); break;
@@ -812,8 +929,8 @@ public sealed partial class PdfViewport
                 case VirtualKey.Space: ScrollByViewport(shift ? -0.9 : 0.9); break;
                 case VirtualKey.Home: ScrollToStart(); break;
                 case VirtualKey.End: ScrollToEnd(); break;
-                case VirtualKey.Right: NextPage(); break;
-                case VirtualKey.Left: PreviousPage(); break;
+                case VirtualKey.Right: if (!TryScrollHorizontally(1)) NextPage(); break;
+                case VirtualKey.Left: if (!TryScrollHorizontally(-1)) PreviousPage(); break;
                 case VirtualKey.Escape:
                     if (HasSelection) ClearSelection(); else handled = false;
                     break;
@@ -821,9 +938,20 @@ public sealed partial class PdfViewport
             }
         }
         else handled = false;
+        return handled;
+    }
 
-        if (handled) e.Handled = true;
-        else base.OnKeyDown(e);
+    /// <summary>One key press to the right (1) or left (-1); false when there is no more to see of the page being read that way.</summary>
+    private bool TryScrollHorizontally(int direction)
+    {
+        if (!CanScrollHorizontally) return false;
+        // The widest page of the document may be another one, and leave room to scroll beside this one.
+        var (x, _, z) = Rest;
+        int page = PageInMiddle(), last = _layout.RowLast(page);
+        double beyond = direction > 0 ? (_layout.Left(last) + _layout.PageWidth(last)) * z - x - ViewportWidth : x - _layout.Left(page) * z;
+        if (beyond <= 1) return false;
+        ScrollHorizontallyByLines(3 * direction);
+        return true;
     }
 
     private static bool IsDown(VirtualKey key)
@@ -922,12 +1050,8 @@ public sealed partial class PdfViewport
 
     private void InvalidateHints()
     {
-        foreach (var (t, _) in _hints)
-        {
-            var r = _layout.ToContent(t.Page, t.Bounds);
-            double z = Math.Max(0.05, _sv.ZoomFactor);
-            _canvas.Invalidate(new Rect(r.X - 40 / z, r.Y - 30 / z, 90 / z, 50 / z));
-        }
+        double z = RasterZoom;
+        foreach (var (t, label) in _hints) InvalidateContent(Inflate(HintBox(t, label, z), 2 / z, 2 / z, 2 / z, 2 / z));
     }
 
     private static bool Overlaps(Rect a, Rect b) => a.X < b.Right && b.X < a.Right && a.Y < b.Bottom && b.Y < a.Bottom;

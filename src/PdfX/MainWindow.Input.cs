@@ -34,12 +34,19 @@ public sealed partial class MainWindow
     private static bool IsDown(VirtualKey key) =>
         InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
 
-    private bool IsTextInputFocused =>
-        FocusManager.GetFocusedElement(Root.XamlRoot) is TextBox or PasswordBox or RichEditBox or AutoSuggestBox;
+    private bool IsTextInputFocused
+    {
+        [DynamicWindowsRuntimeCast(typeof(TextBox))]
+        [DynamicWindowsRuntimeCast(typeof(PasswordBox))]
+        [DynamicWindowsRuntimeCast(typeof(RichEditBox))]
+        [DynamicWindowsRuntimeCast(typeof(AutoSuggestBox))]
+        get => FocusManager.GetFocusedElement(Root.XamlRoot) is TextBox or PasswordBox or RichEditBox or AutoSuggestBox;
+    }
 
     /// <summary>A menu, dialog or flyout is open: it owns the keyboard.</summary>
     private bool HasOpenPopup
     {
+        [DynamicWindowsRuntimeCast(typeof(ToolTip))]
         get
         {
             // Tooltips are popups too, and must not silence the keyboard while the pointer rests on a button.
@@ -57,8 +64,8 @@ public sealed partial class MainWindow
         if (e.Handled) return;
         bool ctrl = IsDown(VirtualKey.Control), shift = IsDown(VirtualKey.Shift), alt = IsDown(VirtualKey.Menu);
 
-        // The palette toggles from anywhere, and otherwise keeps the keyboard to itself.
-        if (ctrl && !alt && e.Key == VirtualKey.K)
+        // The palette toggles from anywhere but a presentation, and otherwise keeps the keyboard to itself.
+        if (ctrl && !alt && e.Key == VirtualKey.K && !IsPresenting)
         {
             if (Palette.IsOpen) Palette.Hide(); else if (!HasOpenPopup) Palette.Show();
             e.Handled = true;
@@ -66,16 +73,32 @@ public sealed partial class MainWindow
         }
         if (Palette.IsOpen || HasOpenPopup) return;
 
+        if (IsPresenting)
+        {
+            // Everything else either turns pages, which the viewport does, or belongs to the hidden chrome.
+            if (e.Key is VirtualKey.Escape or VirtualKey.F5 or VirtualKey.F11) e.Handled = Do(EndPresentation);
+            return;
+        }
+
         var tab = ViewModel.ActiveTab;
         e.Handled = (ctrl, alt, e.Key) switch
         {
             (false, false, VirtualKey.F11) => Do(ToggleFullScreen),
+            (false, false, VirtualKey.F5) => tab is not null && Do(TogglePresentation),
             (false, false, VirtualKey.F1) => Do(() => _ = ShowShortcutsAsync()),
             (false, false, VirtualKey.F3) => tab is not null && Do(() => tab.StepHit(shift ? -1 : 1)),
             (false, false, VirtualKey.Escape) => HandleEscape(),
 
             (true, false, VirtualKey.O) => Do(() => ViewModel.OpenFileCommand.Execute(null)),
             (true, false, VirtualKey.W) => tab is not null && Do(() => ViewModel.CloseTab(tab)),
+            (true, false, VirtualKey.T) when shift => Do(() => _ = ViewModel.ReopenClosedTabAsync()),
+            (true, false, VirtualKey.P) => tab is not null && Do(() => _ = PrintAsync()),
+            (true, false, VirtualKey.S) => tab is not null && Do(() => _ = SaveCopyAsync()),
+            (true, false, VirtualKey.C) when shift && IsReading => Do(CopyAsParagraph),
+            (true, false, (VirtualKey)188) => Do(() => _ = ShowSettingsAsync()), // Ctrl+,
+            (false, true, VirtualKey.Enter) => tab is not null && Do(() => _ = ShowPropertiesAsync()),
+            (true, false, (VirtualKey)221) => tab is not null && Do(() => tab.Rotate(1)), // Ctrl+]
+            (true, false, (VirtualKey)219) => tab is not null && Do(() => tab.Rotate(-1)), // Ctrl+[
             (true, false, VirtualKey.F) => tab is not null && Do(() => ShowFind(null)),
             (true, false, VirtualKey.G) => tab is not null && Do(() => Palette.Show(":")),
             (true, false, VirtualKey.B) => tab is not null && Do(() => ViewModel.ToggleSidebarCommand.Execute(null)),
@@ -138,6 +161,18 @@ public sealed partial class MainWindow
         // AltGr arrives as Ctrl+Alt and types real characters ('[', '@' on many layouts);
         // Ctrl or Alt on their own are shortcuts, not text.
         if (IsDown(VirtualKey.Control) != e.KeyStatus.IsMenuKeyDown) return;
+
+        if (IsPresenting)
+        {
+            // The viewport itself takes N, P and the usual keys of a presenter.
+            e.Handled = c switch
+            {
+                'j' or 'l' => Do(() => Viewport?.NextPage()),
+                'k' or 'h' => Do(() => Viewport?.PreviousPage()),
+                _ => false,
+            };
+            return;
+        }
 
         if (Viewport is { IsShowingLinkHints: true } hinting)
         {
@@ -218,7 +253,7 @@ public sealed partial class MainWindow
             case VimActionKind.NextTab: ViewModel.CycleTab(1); break;
             case VimActionKind.PreviousTab: ViewModel.CycleTab(-1); break;
             case VimActionKind.Escape: HandleEscape(); break;
-            case VimActionKind.ScrollHorizontal: break; // pages are centred; nothing to pan at fit width
+            case VimActionKind.ScrollHorizontal: v.ScrollHorizontallyByLines(n * 2.0); break;
         }
     }
 
@@ -237,6 +272,6 @@ public sealed partial class MainWindow
             return;
         }
         var target = await ViewModel.OpenAsync(global.FilePath);
-        target?.GoTo(new PdfDestination(global.Position.PageIndex, global.Position.X, global.Position.Y));
+        target?.GoTo(global.Position);
     }
 }

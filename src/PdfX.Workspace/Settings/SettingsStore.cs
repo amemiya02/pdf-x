@@ -20,18 +20,21 @@ public sealed class SettingsStore
 {
     private readonly object _gate = new();
     private readonly DebouncedSaver _saver;
+    /// <summary>What the file was like when it was last read or written.</summary>
+    private JsonFileStatus _file;
     private AppSettings _current;
 
     /// <summary>Opens (or creates) the settings file under <paramref name="rootDirectory"/>.</summary>
     /// <param name="rootDirectory">Data root, typically <see cref="WorkspacePaths.DefaultRoot"/>.</param>
     /// <param name="saveDelay">Debounce interval; defaults to 400 ms.</param>
-    public SettingsStore(string rootDirectory, TimeSpan? saveDelay = null)
+    /// <param name="monitor">Told when saving does not work.</param>
+    public SettingsStore(string rootDirectory, TimeSpan? saveDelay = null, SaveMonitor? monitor = null)
     {
         FilePath = Path.Combine(rootDirectory, "settings.json");
-        _current = VersionedJsonFile.TryLoad(FilePath, WorkspaceJsonContext.Default.AppSettings, AppSettings.CurrentSchemaVersion)
-                   ?? new AppSettings();
+        _file = VersionedJsonFile.Load(FilePath, WorkspaceJsonContext.Default.AppSettings, AppSettings.CurrentSchemaVersion, out var stored);
+        _current = stored ?? new AppSettings();
         _current.Normalize();
-        _saver = new DebouncedSaver(Write, saveDelay ?? WorkspacePaths.DefaultSaveDelay);
+        _saver = new DebouncedSaver(Write, saveDelay ?? WorkspacePaths.DefaultSaveDelay, monitor);
     }
 
     /// <summary>Full path of the settings file.</summary>
@@ -66,13 +69,13 @@ public sealed class SettingsStore
         Changed?.Invoke(this, new SettingsChangedEventArgs(old, next));
     }
 
-    /// <summary>Writes pending changes immediately.</summary>
-    public Task FlushAsync() => _saver.FlushAsync();
+    /// <summary>Writes pending changes immediately, trying again for <paramref name="retryFor"/> if that fails.</summary>
+    public Task FlushAsync(TimeSpan retryFor = default) => _saver.FlushAsync(retryFor);
 
     private void Write()
     {
         AppSettings snapshot;
         lock (_gate) snapshot = _current;
-        AtomicFile.WriteAllBytes(FilePath, VersionedJsonFile.Serialize(snapshot, WorkspaceJsonContext.Default.AppSettings));
+        VersionedJsonFile.Write(FilePath, VersionedJsonFile.Serialize(snapshot, WorkspaceJsonContext.Default.AppSettings), ref _file);
     }
 }
