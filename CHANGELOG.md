@@ -30,6 +30,9 @@ All notable changes to pdf-x are recorded here. The format follows
   words only.
 - Pan by dragging with the middle mouse button, or with `h` / `l` and the arrow keys when a page
   is wider than the window.
+- **Pages can be read with a screen reader**, by character, word, line, paragraph and page, with the
+  selection shared both ways. Links and highlights with their notes are elements of their own, a new
+  page is announced once the view rests on it, and a page without text says that it may be a scan.
 - pdf-x can add itself to Windows' list of PDF apps, and remove itself again, from Settings.
 
 ### Changed

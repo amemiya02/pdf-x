@@ -30,7 +30,12 @@ public readonly record struct ViewAnchor(int PageIndex, float X, float Y, double
     public PageRotation Rotation { get; init; }
 }
 
-public sealed record ViewportHighlight(string Id, int PageIndex, IReadOnlyList<PdfRect> Rects, Windows.UI.Color Color);
+public sealed record ViewportHighlight(string Id, int PageIndex, IReadOnlyList<PdfRect> Rects, Windows.UI.Color Color)
+{
+    /// <summary>The highlighted text and the note on it, for screen readers.</summary>
+    public string? Text { get; init; }
+    public string? Note { get; init; }
+}
 
 public sealed record TextSelectionSpan(int PageIndex, int CharIndex, int Length, string Text, IReadOnlyList<PdfRect> Rects);
 
@@ -53,4 +58,36 @@ public sealed class LinkEventArgs : EventArgs
     public PdfRect? FocusRect { get; }
     /// <summary>Resolved by text heuristics, not a PDF link.</summary>
     public bool IsSmartReference { get; }
+}
+
+/// <summary>A link on a page, of the file's own or recognised in its text.</summary>
+internal sealed class LinkTarget
+{
+    public int Page;
+    public PdfRect Bounds;
+    public PdfDestination? Destination;
+    public string? Uri;
+    public string? Label;
+    public PdfRect? Focus;
+    public bool Smart;
+    public bool SameAs(LinkTarget? o) => o != null && o.Page == Page && o.Bounds == Bounds;
+}
+
+/// <summary>
+/// What screen readers are told in words of the application's. Pages count from 0. The functions are
+/// called on any thread.
+/// </summary>
+public sealed record AccessibilityStrings
+{
+    public Func<int, string> PageName { get; init; } = page => $"Page {page + 1}";
+    /// <summary>First and last page shown, and how many there are.</summary>
+    public Func<int, int, int, string> Position { get; init; } = (first, last, count) =>
+        last > first ? $"Pages {first + 1} to {last + 1} of {count}" : $"Page {first + 1} of {count}";
+    /// <summary>Read in place of the text of a page that has none.</summary>
+    public string PageWithoutText { get; init; } = "This page has no text to read aloud. It may be a scanned image.";
+    /// <summary>A link without any text, by where it leads.</summary>
+    public Func<string, string> LinkTo { get; init; } = target => $"Link to {target}";
+    /// <summary>A highlight, by its text and the note on it; either can be empty.</summary>
+    public Func<string, string, string> Highlight { get; init; } = (text, note) =>
+        note.Length == 0 ? $"Highlight: {text}" : $"Highlight: {text}; note: {note}";
 }

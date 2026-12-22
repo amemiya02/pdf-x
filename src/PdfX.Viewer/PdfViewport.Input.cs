@@ -5,6 +5,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using PdfX.Core;
+using PdfX.Viewer.Accessibility;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.System;
@@ -91,6 +92,7 @@ public sealed partial class PdfViewport
             if (_closed || gen != _gen) return;
             info.Links = links;
             info.Refs = refs;
+            if (refs.Count > 0) TellReaderOfReferences(page);
         });
     }
 
@@ -156,11 +158,6 @@ public sealed partial class PdfViewport
     }
 
     // ───────────────────────────── selection state ─────────────────────────────
-
-    private readonly record struct TextPos(int Page, int Index) : IComparable<TextPos>
-    {
-        public int CompareTo(TextPos o) => Page != o.Page ? Page.CompareTo(o.Page) : Index.CompareTo(o.Index);
-    }
 
     private TextPos _selAnchor, _selFocus;
     private bool _hasSel;
@@ -385,18 +382,6 @@ public sealed partial class PdfViewport
     }
 
     // ───────────────────────────── links ─────────────────────────────
-
-    private sealed class LinkTarget
-    {
-        public int Page;
-        public PdfRect Bounds;
-        public PdfDestination? Destination;
-        public string? Uri;
-        public string? Label;
-        public PdfRect? Focus;
-        public bool Smart;
-        public bool SameAs(LinkTarget? o) => o != null && o.Page == Page && o.Bounds == Bounds;
-    }
 
     private LinkTarget? HitLink(Point content)
     {

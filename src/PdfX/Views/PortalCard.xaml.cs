@@ -23,16 +23,16 @@ public sealed partial class PortalCard : UserControl
     private Point _cardOrigin;
     private Size _sizeOrigin;
 
-    public PortalCard(PdfDocument document, LinkEventArgs link, PageAppearance appearance, string pageLabel, PageRotation rotation)
+    public PortalCard(PdfDocument document, LinkEventArgs link, PageAppearance appearance, Func<int, string> labelOf, PageRotation rotation)
     {
         InitializeComponent();
         Destination = link.Destination;
         FocusRect = link.FocusRect;
 
-        string page = Strings.PageNamed(pageLabel);
+        string page = Strings.PageNamed(labelOf(link.Destination.PageIndex));
         Caption.Text = string.IsNullOrEmpty(link.Label) ? page : $"{link.Label}  ·  {page}";
 
-        _viewport = new PdfViewport { IsCompact = true, Appearance = appearance, IsTabStop = false };
+        _viewport = new PdfViewport { IsCompact = true, Appearance = appearance, IsTabStop = false, AccessibilityStrings = Strings.ForScreenReaders(labelOf) };
         _viewport.Document = document;
         _viewport.Rotation = rotation;
         // On turned pages "just above, past the margins" means something else: show the full width.

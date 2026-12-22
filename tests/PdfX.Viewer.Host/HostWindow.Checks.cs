@@ -53,6 +53,7 @@ public sealed partial class HostWindow
     private async Task FeatureChecksAsync(string path)
     {
         await Step("layout", () => { CheckLayout(); return Task.CompletedTask; });
+        await AccessibilityChecksAsync(path);
         await Step("wheel steps", () => { CheckWheelSteps(); return Task.CompletedTask; });
         await Step("rotation: pixels", CheckRotationPixelsAsync);
         await Step("rotation: place", CheckRotationPlaceAsync);

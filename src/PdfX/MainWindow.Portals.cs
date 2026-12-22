@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         DismissHoverPortals();
 
         var card = new PortalCard(request.Tab.Document, request.Link, ViewModel.EffectiveAppearance,
-            request.Tab.LabelOf(request.Link.Destination.PageIndex), request.Tab.Rotation);
+            request.Tab.LabelOf, request.Tab.Rotation);
         var entry = new PortalEntry(card, request.Tab, request.FromHover);
         card.CloseRequested += (_, _) => ClosePortal(entry);
         card.PointerLeft += (_, _) => SchedulePortalDismiss();

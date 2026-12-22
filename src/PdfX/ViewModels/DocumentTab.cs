@@ -119,7 +119,7 @@ public sealed partial class DocumentTab : ObservableObject
 
     private PdfViewport CreateViewport()
     {
-        var v = new PdfViewport();
+        var v = new PdfViewport { AccessibilityStrings = Strings.ForScreenReaders(LabelOf) };
         v.ViewChanged += (s, _) => { if (ReferenceEquals(s, Active)) RefreshViewState(); };
         v.UserInteracted += (s, _) => Activate(s);
         v.Navigating += (_, from) => History.Push(from);
@@ -570,7 +570,7 @@ public sealed partial class DocumentTab : ObservableObject
             if (m.Detached || m.PageIndex >= PageCount) continue;
             var rects = new PdfRect[m.Rects.Count];
             for (int r = 0; r < rects.Length; r++) rects[r] = new PdfRect(m.Rects[r].X, m.Rects[r].Y, m.Rects[r].W, m.Rects[r].H);
-            list.Add(new ViewportHighlight(m.Id, m.PageIndex, rects, Inks.Swatch(m.Color)));
+            list.Add(new ViewportHighlight(m.Id, m.PageIndex, rects, Inks.Swatch(m.Color)) { Text = m.Text, Note = m.Note });
         }
         foreach (var v in Viewports()) v.SetHighlights(list);
     }

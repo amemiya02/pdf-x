@@ -42,6 +42,7 @@ public sealed partial class PdfViewport
                 if (!_highlightsByPage.TryGetValue(h.PageIndex, out var list)) _highlightsByPage[h.PageIndex] = list = [];
                 list.Add(h);
             }
+        TellReaderOfHighlights();
         _canvas.Invalidate();
     }
 

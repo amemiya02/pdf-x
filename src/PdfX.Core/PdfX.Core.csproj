@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="PdfX.Core.Probe" />
+    <InternalsVisibleTo Include="PdfX.Viewer" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,5 @@
 using System.Globalization;
+using PdfX.Viewer;
 
 namespace PdfX;
 
@@ -414,6 +415,30 @@ public static class Strings
     /// <summary>"4 / 107", or "4–5 / 107" when a spread shows two pages.</summary>
     public static string PageOf(int page, int count, int lastPage) =>
         lastPage > page ? $"{page}–{lastPage} / {count}" : PageOf(page, count);
+
+    /// <summary>What screen readers are told about the pages. <paramref name="labelOf"/> gives a page's printed name, by index.</summary>
+    public static AccessibilityStrings ForScreenReaders(Func<int, string> labelOf) => new()
+    {
+        PageName = page => PageNamed(labelOf(page)),
+        Position = (first, last, count) =>
+        {
+            string from = $"{first + 1}", to = $"{last + 1}", name = labelOf(first), lastName = labelOf(last);
+            bool named = name != from || lastName != to, two = last > first;
+            if (IsChinese)
+            {
+                string place = two ? $"第 {from} 至 {to} 页，共 {count} 页" : $"第 {from} 页，共 {count} 页";
+                return !named ? place : two ? $"第 {name} 至 {lastName} 页（{place}）" : $"第 {name} 页（{place}）";
+            }
+            string where = two ? $"{from} to {to} of {count}" : $"{from} of {count}";
+            string pages = two ? "Pages" : "Page";
+            return !named ? $"{pages} {where}" : two ? $"{pages} {name} to {lastName}, {where}" : $"{pages} {name}, {where}";
+        },
+        PageWithoutText = T("This page has no text to read aloud. It may be a scanned image.", "此页没有可朗读的文字，可能是扫描图像。"),
+        LinkTo = target => IsChinese ? $"链接到{(target.StartsWith('第') ? "" : " ")}{target}" : $"Link to {target}",
+        Highlight = (text, note) =>
+            IsChinese ? $"高亮：{text}{(note.Length > 0 ? $"；批注：{note}" : "")}"
+            : $"Highlight: {text}{(note.Length > 0 ? $"; note: {note}" : "")}",
+    };
     public static string ResultCount(int count, bool capped) =>
         IsChinese ? $"{count}{(capped ? "+" : "")} 个结果" : count == 1 ? "1 result" : $"{count}{(capped ? "+" : "")} results";
     public static string MatchPosition(int index, int count) => count == 0 ? "" : $"{index} / {count}";

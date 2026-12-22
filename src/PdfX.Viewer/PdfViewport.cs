@@ -611,6 +611,7 @@ public sealed partial class PdfViewport : UserControl
         if (_closed) return;
         StopAnimations();
         Document = null;
+        CloseReader();
         _closed = true;
         _gen++;
         _rasterTimer.Stop();
@@ -713,6 +714,7 @@ public sealed partial class PdfViewport : UserControl
     private void ResetRevisionState()
     {
         _gen++;
+        ForgetReaderDocument();
         CancelAllRequests();
         _failed.Clear();
         _pages.Clear();
@@ -1073,6 +1075,7 @@ public sealed partial class PdfViewport : UserControl
     {
         _viewChangedQueued = false;
         if (_closed) return;
+        TellReaderWhenSettled();
         int page = CurrentPage;
         double zoom = Zoom;
         var mode = ZoomMode;
