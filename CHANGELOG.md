@@ -6,6 +6,8 @@ All notable changes to pdf-x are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-23
+
 ### Added
 
 - **The page number is always in sight**, in the title bar. Click it, or press `Ctrl+G`, and type a page.
@@ -154,7 +156,8 @@ The first release.
 - A start page that shows recent documents by their first page.
 - English and Simplified Chinese, following Windows by default.
 
-[Unreleased]: https://github.com/amemiya02/pdf-x/compare/v0.1.3...main
+[Unreleased]: https://github.com/amemiya02/pdf-x/compare/v0.1.4...main
+[0.1.4]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.4
 [0.1.3]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.3
 [0.1.2]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.1
