@@ -1,8 +1,11 @@
+using System.Text.Json.Serialization;
+using PdfX.Workspace.Serialization;
 using PdfX.Workspace.Storage;
 
 namespace PdfX.Workspace.Settings;
 
 /// <summary>Application chrome theme.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<AppTheme>))]
 public enum AppTheme
 {
     /// <summary>Follow the Windows app mode.</summary>
@@ -14,6 +17,7 @@ public enum AppTheme
 }
 
 /// <summary>Interface language.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<AppLanguage>))]
 public enum AppLanguage
 {
     /// <summary>Follow the Windows display language.</summary>
@@ -25,6 +29,7 @@ public enum AppLanguage
 }
 
 /// <summary>How PDF pages are tinted.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<PaperTone>))]
 public enum PaperTone
 {
     /// <summary>Unmodified page colours.</summary>
@@ -33,9 +38,12 @@ public enum PaperTone
     Sepia,
     /// <summary>Smart dark inversion.</summary>
     Night,
+    /// <summary>Night while the app is dark, unmodified otherwise.</summary>
+    Automatic,
 }
 
 /// <summary>How pages are arranged on screen.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<PageSpreadMode>))]
 public enum PageSpreadMode
 {
     /// <summary>One page per row.</summary>
@@ -47,6 +55,7 @@ public enum PageSpreadMode
 }
 
 /// <summary>Panel shown in the sidebar.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<SidebarPanel>))]
 public enum SidebarPanel
 {
     /// <summary>Page thumbnails.</summary>
@@ -59,7 +68,8 @@ public enum SidebarPanel
     Search,
 }
 
-/// <summary>Zoom applied to newly opened documents without a remembered position.</summary>
+/// <summary>How a document without a remembered position is fitted into the window.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<DefaultZoomMode>))]
 public enum DefaultZoomMode
 {
     /// <summary>Fit the page width to the viewport.</summary>
@@ -71,6 +81,7 @@ public enum DefaultZoomMode
 }
 
 /// <summary>How a page is sized on the paper when printing.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<PrintSize>))]
 public enum PrintSize
 {
     /// <summary>Actual size, but larger pages are shrunk to the printable area.</summary>
@@ -110,8 +121,8 @@ public sealed class AppSettings : IVersionedDocument
     /// <summary>One page per row, or facing pages.</summary>
     public PageSpreadMode PageSpread { get; set; } = PageSpreadMode.Single;
 
-    /// <summary>When true, pages switch to <see cref="PaperTone.Night"/> whenever the effective theme is dark.</summary>
-    public bool NightPaperFollowsDarkTheme { get; set; }
+    /// <summary>Only read: how version 0.1.3 and older wrote <see cref="PaperTone.Automatic"/>. Never written.</summary>
+    public bool? NightPaperFollowsDarkTheme { get; set; }
 
     /// <summary>Enables the Vim key layer (see <c>VimKeyMachine</c>).</summary>
     public bool VimKeys { get; set; } = true;
@@ -122,7 +133,7 @@ public sealed class AppSettings : IVersionedDocument
     /// <summary>Sidebar width in DIPs, clamped to [180, 480].</summary>
     public double SidebarWidth { get; set; } = 240;
 
-    /// <summary>Selected sidebar panel.</summary>
+    /// <summary>Selected sidebar panel. Never <see cref="SidebarPanel.Search"/>, which is only there while something is searched for.</summary>
     public SidebarPanel SidebarPanel { get; set; } = SidebarPanel.Thumbnails;
 
     /// <summary>Reading ruler enabled.</summary>
@@ -130,9 +141,6 @@ public sealed class AppSettings : IVersionedDocument
 
     /// <summary>Restore open tabs on startup.</summary>
     public bool RestoreSession { get; set; } = true;
-
-    /// <summary>Animated scrolling.</summary>
-    public bool SmoothScrolling { get; set; } = true;
 
     /// <summary>
     /// SyncTeX inverse-search editor template. <c>%f</c> = source file, <c>%l</c> = line, <c>%c</c> = column,
@@ -158,14 +166,11 @@ public sealed class AppSettings : IVersionedDocument
     /// <summary>The version that last ran with this data, used to notice that an update was installed.</summary>
     public string? LastRunVersion { get; set; }
 
-    /// <summary>Zoom for newly opened documents.</summary>
+    /// <summary>How new documents are fitted: the way the reader last chose for any.</summary>
     public DefaultZoomMode DefaultZoom { get; set; } = DefaultZoomMode.FitWidth;
 
     /// <summary>Size of printed pages, as last chosen.</summary>
     public PrintSize PrintSize { get; set; } = PrintSize.ShrinkToFit;
-
-    /// <summary>Reload an open document when its file changes on disk.</summary>
-    public bool ReloadChangedFiles { get; set; } = true;
 
     /// <summary>Returns a member-wise copy.</summary>
     public AppSettings Clone() => (AppSettings)MemberwiseClone();
@@ -174,12 +179,14 @@ public sealed class AppSettings : IVersionedDocument
     public void Normalize()
     {
         SchemaVersion = CurrentSchemaVersion;
+        if (NightPaperFollowsDarkTheme == true && PageAppearance == PaperTone.Original) PageAppearance = PaperTone.Automatic;
+        NightPaperFollowsDarkTheme = null;
         SidebarWidth = double.IsFinite(SidebarWidth) ? Math.Clamp(SidebarWidth, MinSidebarWidth, MaxSidebarWidth) : 240;
         if (!Enum.IsDefined(Theme)) Theme = AppTheme.System;
         if (!Enum.IsDefined(Language)) Language = AppLanguage.System;
         if (!Enum.IsDefined(PageSpread)) PageSpread = PageSpreadMode.Single;
         if (!Enum.IsDefined(PageAppearance)) PageAppearance = PaperTone.Original;
-        if (!Enum.IsDefined(SidebarPanel)) SidebarPanel = SidebarPanel.Thumbnails;
+        if (!Enum.IsDefined(SidebarPanel) || SidebarPanel == SidebarPanel.Search) SidebarPanel = SidebarPanel.Thumbnails;
         if (!Enum.IsDefined(DefaultZoom)) DefaultZoom = DefaultZoomMode.FitWidth;
         if (!Enum.IsDefined(PrintSize)) PrintSize = PrintSize.ShrinkToFit;
         if (string.IsNullOrWhiteSpace(EditorCommand)) EditorCommand = DefaultEditorCommand;

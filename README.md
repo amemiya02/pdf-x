@@ -23,8 +23,8 @@
 
 <br>
 
-A native Windows app: WinUI 3, Win2D and PDFium, compiled with .NET Native AOT. One title strip
-with your tabs, a sidebar, and the document. No toolbar, no status bar.
+A native Windows app: WinUI 3, Win2D and PDFium, compiled with .NET Native AOT. One strip
+with your tabs, the page and the zoom, a sidebar, and the document. No toolbar, no status bar.
 
 ## Features
 
@@ -34,7 +34,7 @@ with your tabs, a sidebar, and the document. No toolbar, no status bar.
   ordinary mouse and touchpad use.
 - **Made for reading.** Single or two-page spreads (with the cover alone, like a book), split
   view, reading ruler, Sepia and Night paper.
-- **Highlights that stay put.** Add notes, export them as Markdown, or save a copy of the PDF with
+- **Highlights that stay put.** Add notes, undo, export them as Markdown, or save a copy of the PDF with
   them inside. If the file changes, highlights are found again by their text.
 - **Picks up where you left off.** Tabs, positions and zoom come back on the next launch.
 - **LaTeX-friendly.** Documents reload in place when you rebuild them, with SyncTeX in both
@@ -75,6 +75,7 @@ pdf-x.exe paper.pdf --page 12
 | `Ctrl+G` | Go to page |
 | `Ctrl+B` | Sidebar |
 | `Ctrl+H` | Highlight the selection |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo a change to highlights |
 | `Ctrl+P` | Print |
 | `Ctrl+S` | Save a copy |
 | `Tab` / `Shift+Tab` | Next / previous form field |
@@ -97,6 +98,8 @@ tools (“Desktop development with C++”).
 ```powershell
 dotnet publish src/PdfX/PdfX.csproj -c Release -r win-x64 -o artifacts/pdf-x-win-x64
 ```
+
+[How it is put together, and how to run the checks](docs/architecture.md).
 
 ## License
 

@@ -8,4 +8,6 @@
   <Project Path="src/PdfX.Viewer/PdfX.Viewer.csproj" />
   <Project Path="src/PdfX/PdfX.csproj" />
   <Project Path="tests/PdfX.Core.Probe/PdfX.Core.Probe.csproj" />
+  <Project Path="tests/PdfX.Workspace.Tests/PdfX.Workspace.Tests.csproj" />
+  <Project Path="tests/PdfX.Viewer.Host/PdfX.Viewer.Host.csproj" />
 </Solution>

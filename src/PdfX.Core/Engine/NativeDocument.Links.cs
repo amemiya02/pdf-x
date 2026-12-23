@@ -23,16 +23,16 @@ internal sealed unsafe partial class NativeDocument
                 continue;
             PdfRect bounds = page.Geometry.ToTopLeft(r.left, r.top, r.right, r.bottom);
 
-            PdfDestination? destination = null;
+            PageTarget? target = null;
             string? uri = null;
             nint dest = Pdfium.FPDFLink_GetDest(_handle, link);
             if (dest != 0)
-                destination = ResolveDestination(dest);
+                target = ReadTarget(dest);
             else
-                (destination, uri) = ResolveAction(Pdfium.FPDFLink_GetAction(link));
+                (target, uri) = ReadAction(Pdfium.FPDFLink_GetAction(link));
 
-            if (destination is not null || uri is not null)
-                links.Add(new PageLink(bounds, destination, uri));
+            if (target is not null || uri is not null)
+                links.Add(new PageLink(bounds, target, uri));
         }
 
         AddWebLinks(page, links);
@@ -90,9 +90,8 @@ internal sealed unsafe partial class NativeDocument
 
     public IReadOnlyList<OutlineNode> ReadOutline()
     {
-        var visited = new HashSet<nint>();
         int budget = MaxOutlineNodes;
-        return ReadOutlineChildren(0, 0, visited, ref budget);
+        return ReadOutlineChildren(0, 0, [], ref budget);
     }
 
     private List<OutlineNode> ReadOutlineChildren(nint parent, int depth, HashSet<nint> visited, ref int budget)
@@ -109,15 +108,11 @@ internal sealed unsafe partial class NativeDocument
                 break; // malformed outline with a cycle
             budget--;
 
-            PdfDestination? destination = null;
             nint dest = Pdfium.FPDFBookmark_GetDest(_handle, item);
-            if (dest != 0)
-                destination = ResolveDestination(dest);
-            else
-                destination = ResolveAction(Pdfium.FPDFBookmark_GetAction(item)).Destination;
+            PageTarget? target = dest != 0 ? ReadTarget(dest) : ReadAction(Pdfium.FPDFBookmark_GetAction(item)).Target;
 
             var children = ReadOutlineChildren(item, depth + 1, visited, ref budget);
-            nodes.Add(new OutlineNode(ReadBookmarkTitle(item), destination, children));
+            nodes.Add(new OutlineNode(ReadBookmarkTitle(item), target, children));
         }
         return nodes;
     }
@@ -133,7 +128,7 @@ internal sealed unsafe partial class NativeDocument
         return DecodeUtf16(buffer).Trim();
     }
 
-    private (PdfDestination? Destination, string? Uri) ResolveAction(nint action)
+    private (PageTarget? Target, string? Uri) ReadAction(nint action)
     {
         if (action == 0)
             return (null, null);
@@ -141,7 +136,7 @@ internal sealed unsafe partial class NativeDocument
         {
             case Pdfium.PDFACTION_GOTO:
                 nint dest = Pdfium.FPDFAction_GetDest(_handle, action);
-                return (dest != 0 ? ResolveDestination(dest) : null, null);
+                return (dest != 0 ? ReadTarget(dest) : null, null);
             case Pdfium.PDFACTION_URI:
                 uint bytes = Pdfium.FPDFAction_GetURIPath(_handle, action, null, 0);
                 if (bytes <= 1)
@@ -156,7 +151,7 @@ internal sealed unsafe partial class NativeDocument
         }
     }
 
-    private PdfDestination? ResolveDestination(nint dest)
+    private PageTarget? ReadTarget(nint dest)
     {
         int pageIndex = Pdfium.FPDFDest_GetDestPageIndex(_handle, dest);
         if ((uint)pageIndex >= (uint)PageCount)
@@ -165,20 +160,27 @@ internal sealed unsafe partial class NativeDocument
         int hasX, hasY, hasZoom;
         float x, y, zoom;
         if (Pdfium.FPDFDest_GetLocationInPage(dest, &hasX, &hasY, &hasZoom, &x, &y, &zoom) == 0)
-            return new PdfDestination(pageIndex);
+            return new PageTarget(pageIndex);
+        return new PageTarget(pageIndex)
+        {
+            UserX = hasX != 0 ? x : null,
+            UserY = hasY != 0 ? y : null,
+            Zoom = hasZoom != 0 && zoom > 0 ? zoom : null,
+        };
+    }
 
-        PageGeometry geometry = GetGeometry(pageIndex);
-        if (!geometry.IsValid)
-            return new PdfDestination(pageIndex);
-
-        PdfPoint p = geometry.ToTopLeft(hasX != 0 ? x : 0, hasY != 0 ? y : 0);
+    /// <summary>Loads the page, which whoever goes there is about to need anyway.</summary>
+    public PdfDestination Resolve(PageTarget target)
+    {
+        PageGeometry geometry = GetPage(target.PageIndex).Geometry;
+        PdfPoint p = geometry.ToTopLeft(target.UserX ?? 0, target.UserY ?? 0);
         // On quarter-turned pages user-space y drives the top-left X axis and vice versa.
         bool swapped = (geometry.Rotation & 1) != 0;
-        bool knowX = swapped ? hasY != 0 : hasX != 0;
-        bool knowY = swapped ? hasX != 0 : hasY != 0;
-        return new PdfDestination(pageIndex,
+        bool knowX = (swapped ? target.UserY : target.UserX) is not null;
+        bool knowY = (swapped ? target.UserX : target.UserY) is not null;
+        return new PdfDestination(target.PageIndex,
             knowX ? Math.Clamp(p.X, 0, geometry.Width) : null,
             knowY ? Math.Clamp(p.Y, 0, geometry.Height) : null,
-            hasZoom != 0 && zoom > 0 ? zoom : null);
+            target.Zoom);
     }
 }

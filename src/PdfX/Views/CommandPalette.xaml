@@ -10,22 +10,22 @@
         <Border Background="{ThemeResource ScrimBrush}" Tapped="Scrim_Tapped"/>
 
         <controls:Card x:Name="Card" Depth="64" Style="{StaticResource FloatingSurface}"
-                Width="600" MaxWidth="600" Margin="24,88,24,24"
-                HorizontalAlignment="Center" VerticalAlignment="Top">
+                MaxWidth="600" Margin="24" VerticalAlignment="Top">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <Grid Height="52" Padding="18,0,14,0" ColumnSpacing="12">
+                <Grid Height="52" Padding="16,0" ColumnSpacing="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <FontIcon Glyph="&#xE721;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <TextBox x:Name="QueryBox" Grid.Column="1" VerticalAlignment="Center" FontSize="15"
+                    <FontIcon Glyph="&#xE721;" FontSize="{StaticResource IconRegular}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <TextBox x:Name="QueryBox" Grid.Column="1" VerticalAlignment="Center"
                              PlaceholderText="{x:Bind local:Strings.PalettePlaceholder}"
+                             AutomationProperties.Name="{x:Bind local:Strings.PalettePlaceholder}"
                              BorderThickness="0" Background="Transparent" Padding="0,6"
                              IsSpellCheckEnabled="False"
                              TextChanged="QueryBox_TextChanged" PreviewKeyDown="QueryBox_PreviewKeyDown">
@@ -38,7 +38,7 @@
                     </TextBox>
                 </Grid>
 
-                <ListView x:Name="Results" Grid.Row="1" MaxHeight="392" Padding="2,6,2,6"
+                <ListView x:Name="Results" Grid.Row="1" MaxHeight="392" Padding="4,6"
                           BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"
                           ItemContainerStyle="{StaticResource PlainListItem}"
                           SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Results_ItemClick"
@@ -48,7 +48,7 @@
                             <Grid>
                                 <!-- Section headers are rows of their own, so selection never paints over them. -->
                                 <TextBlock Text="{x:Bind Title}" Style="{StaticResource SectionHeaderText}"
-                                           Margin="12,10,12,4" Visibility="{x:Bind IsHeader}"/>
+                                           Margin="12,12,12,4" Visibility="{x:Bind IsHeader}"/>
                                 <Grid Height="36" Padding="12,0" ColumnSpacing="12" Visibility="{x:Bind IsCommand}">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="20"/>
@@ -56,15 +56,14 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <FontIcon Glyph="{x:Bind Glyph}" FontSize="14"
+                                    <FontIcon Glyph="{x:Bind Glyph}" FontSize="{StaticResource IconRegular}"
                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="14" MaxWidth="360"
-                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Title}" Style="{StaticResource BodyText}" MaxWidth="360"
+                                               VerticalAlignment="Center"/>
                                     <TextBlock Grid.Column="2" Text="{x:Bind Detail}" Style="{StaticResource CaptionText}"
                                                VerticalAlignment="Center"/>
                                     <Border Grid.Column="3" Style="{StaticResource KeyCap}" Visibility="{x:Bind HasShortcut}">
-                                        <TextBlock Text="{x:Bind Shortcut}" FontSize="11"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="{x:Bind Shortcut}" Style="{StaticResource CaptionText}"/>
                                     </Border>
                                 </Grid>
                             </Grid>

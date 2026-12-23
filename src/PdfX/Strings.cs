@@ -67,14 +67,23 @@ public static class Strings
         Culture = regionalIsChinese == IsChinese ? regional : CultureInfo.GetCultureInfo(IsChinese ? "zh-CN" : "en-US");
     }
 
-    public static string Zh(string en, string zh) => IsChinese ? zh : en;
+    [ThreadStatic] private static bool _inOther;
+
+    /// <summary>Reads something in the interface language that is not in use.</summary>
+    public static TResult InOther<TResult>(Func<TResult> read)
+    {
+        _inOther = true;
+        try { return read(); }
+        finally { _inOther = false; }
+    }
+
+    public static string Zh(string en, string zh) => IsChinese != _inOther ? zh : en;
     private static string T(string en, string zh) => Zh(en, zh);
 
     public static string AppName => "pdf-x";
 
     // Title bar
     public static string ToggleSidebar => T("Sidebar", "边栏");
-    public static string NewTab => T("Open file", "打开文件");
     public static string CloseTab => T("Close tab", "关闭标签页");
     public static string Find => T("Find", "查找");
     public static string ZoomIn => T("Zoom in", "放大");
@@ -86,11 +95,10 @@ public static class Strings
     public static string Open => T("Open…", "打开…");
     public static string OpenRecent => T("Open recent", "最近打开");
     public static string ClearRecent => T("Clear list", "清除列表");
-    public static string CommandPalette => T("Command palette", "命令面板");
+    public static string CommandPalette => T("Search commands and documents", "搜索命令与文档");
     public static string SplitView => T("Split view", "分屏阅读");
     public static string SplitRight => T("Side by side", "左右分屏");
     public static string SplitDown => T("Stacked", "上下分屏");
-    public static string SplitOff => T("Single", "单栏");
     public static string PageLayout => T("Page layout", "页面布局");
     public static string LayoutSingle => T("Single page", "单页");
     public static string LayoutTwoPage => T("Two pages", "双页");
@@ -100,13 +108,16 @@ public static class Strings
     public static string PaperOriginal => T("Original", "原色");
     public static string PaperSepia => T("Sepia", "暖纸");
     public static string PaperNight => T("Night", "夜间");
-    public static string Theme => T("Appearance", "外观");
+    public static string PaperAutomatic => T("Night when the app is dark", "深色外观时使用夜间纸张");
+    public static string Theme => T("Theme", "主题");
     public static string ThemeSystem => T("Match Windows", "跟随系统");
     public static string ThemeLight => T("Light", "浅色");
     public static string ThemeDark => T("Dark", "深色");
     public static string VimKeys => T("Vim keys", "Vim 键位");
     public static string HoverPreviews => T("Preview references on hover", "悬停预览引用");
     public static string ExportNotes => T("Export highlights as Markdown…", "导出高亮为 Markdown…");
+    public static string OpenDocuments => T("Open documents", "已打开的文档");
+    public static string LeaveFullScreenHint => T("Press F11 or Esc to leave full screen", "按 F11 或 Esc 退出全屏");
     public static string KeyboardShortcuts => T("Keyboard shortcuts", "键盘快捷键");
     public static string FullScreen => T("Full screen", "全屏");
     public static string About => T("About pdf-x", "关于 pdf-x");
@@ -131,21 +142,27 @@ public static class Strings
     public static string Thumbnails => T("Thumbnails", "缩略图");
     public static string Outline => T("Contents", "目录");
     public static string Highlights => T("Highlights", "高亮");
+    public static string OutlineUnreadable => T("The table of contents can’t be read right now.", "暂时无法读取目录。");
     public static string NoOutline => T("This document has no table of contents.", "此文档没有目录。");
-    public static string NoHighlights => T("Select text, then press Ctrl+H to highlight it.", "选中文字后按 Ctrl+H 即可高亮。");
+    public static string NoHighlights => T("Select text and choose a colour, or press Ctrl+H, to highlight it.", "选中文字后选择颜色或按 Ctrl+H，即可高亮。");
+    public static string HighlightCount(int count) => IsChinese ? $"{count} 处高亮" : count == 1 ? "1 highlight" : $"{count} highlights";
     public static string NoResults => T("No results", "无结果");
     public static string DetachedHighlight => T("No longer in this version of the document", "此版本的文档中已没有这段文字");
     public static string Searching => T("Searching…", "正在搜索…");
-    public static string Page => T("Page", "第");
-    public static string PageSuffix => T("", " 页");
+    public static string SearchResults => T("Search results", "搜索结果");
+    public static string NoText => T("No text", "没有文字");
+    public static string NoTextToSearch => T(
+        "There is no text to search in this document. It may be a scan.", "此文档中没有可搜索的文字，可能是扫描件。");
+    public static string InvalidPattern => T("Incomplete", "不完整");
+    public static string InvalidPatternBody => T("This regular expression is not complete or not valid.", "此正则表达式不完整或无效。");
+    public static string SearchFailed => T("Search failed", "搜索失败");
+    public static string SearchFailedBody => T("This document can’t be read any more. Is its drive still connected?", "无法继续读取此文档，请检查其所在的驱动器是否仍然连接。");
 
     // Find
     public static string FindPlaceholder => T("Find in document", "在文档中查找");
     public static string MatchCase => T("Match case", "区分大小写");
     public static string WholeWord => T("Whole words", "全字匹配");
     public static string UseRegex => T("Regular expression", "正则表达式");
-    public static string Previous => T("Previous", "上一个");
-    public static string Next => T("Next", "下一个");
     public static string Close => T("Close", "关闭");
 
     // Selection / highlights
@@ -157,6 +174,10 @@ public static class Strings
     public static string EditNote => T("Edit note", "编辑批注");
     public static string NotePlaceholder => T("Note — $LaTeX$ is kept as written", "批注，$LaTeX$ 原样保留");
     public static string Delete => T("Delete", "删除");
+    public static string Undo => T("Undo", "撤销");
+    public static string UndoHighlight => T("Undo the last change to highlights", "撤销对高亮的更改");
+    public static string RedoHighlight => T("Redo the last change to highlights", "重做对高亮的更改");
+    public static string HighlightDeleted => T("Highlight deleted", "已删除高亮");
     public static string Save => T("Save", "保存");
     public static string Cancel => T("Cancel", "取消");
     public static string SearchSelection => T("Find in document", "在文档中查找");
@@ -172,12 +193,7 @@ public static class Strings
     public static string DropHint => T("or drop a PDF anywhere in this window", "或把 PDF 拖到窗口任意位置");
     public static string Recent => T("Recent", "最近");
     public static string ContinueReading => T("Continue reading", "继续阅读");
-    public static string ChooseFile => T("Open file…", "打开文件…");
     public static string RemoveFromRecent => T("Remove from list", "从列表中移除");
-    public static string HintOpen => T("Open a file", "打开文件");
-    public static string HintPalette => T("Search commands and documents", "搜索命令与文档");
-    public static string HintShortcuts => T("See every shortcut", "查看全部快捷键");
-    public static string Today => T("Today", "今天");
     public static string Yesterday => T("Yesterday", "昨天");
     public static string DropToOpen => T("Drop to open", "松开以打开");
 
@@ -275,6 +291,8 @@ public static class Strings
     public static string ChooseLocation => T("Choose location…", "选择位置…");
     public static string SavingCopy => T("Saving a copy…", "正在保存副本…");
     public static string SavedFormat => T("Saved {0}", "已保存 {0}");
+    public static string ShowInFolder => T("Show in folder", "在文件夹中显示");
+    public static string NotesSuffix => T(" - notes", " - 批注");
     public static string SaveFailedFormat => T("Couldn’t save {0}", "无法保存 {0}");
     public static string SaveOverOpenFile => T("That PDF is open in pdf-x. Choose another name.", "这个 PDF 正在 pdf-x 中打开，请换一个名称。");
     public static string CopySuffix => T(" - copy", " - 副本");
@@ -302,15 +320,8 @@ public static class Strings
     // Settings
     public static string SettingsAppearance => T("Appearance", "外观");
     public static string SettingsReading => T("Reading", "阅读");
-    public static string SettingsFiles => T("Files", "文件");
     public static string SettingsWindows => T("Windows", "Windows");
-    public static string SettingTheme => T("App theme", "应用主题");
-    public static string SettingNightFollows => T("Night paper when the app is dark", "深色外观时使用夜间纸张");
-    public static string SettingDefaultZoom => T("Zoom for new documents", "新文档的缩放");
-    public static string SettingSmoothScrolling => T("Smooth scrolling", "平滑滚动");
     public static string SettingRestoreSession => T("Reopen documents when pdf-x starts", "启动时重新打开上次的文档");
-    public static string SettingReload => T("Reload a document when its file changes", "文件更改时自动重新加载");
-    public static string SettingPrintSize => T("Size when printing", "打印时的大小");
     public static string SettingEditor => T("Editor for LaTeX source (SyncTeX)", "LaTeX 源码编辑器（SyncTeX）");
     public static string SettingEditorHint => T("%f is the file, %l the line, %c the column", "%f 为文件，%l 为行，%c 为列");
     public static string SettingDefaultApp => T("Open PDF files with pdf-x", "用 pdf-x 打开 PDF 文件");
@@ -323,11 +334,9 @@ public static class Strings
     public static string SettingDefaultAppFailed => T("Windows did not accept the change", "Windows 未接受此更改");
 
     // Palette
-    public static string PalettePlaceholder => T("Search commands, files, contents, or type a page number", "搜索命令、文件、目录，或输入页码");
+    public static string PalettePlaceholder => T("Search commands, documents and contents", "搜索命令、文档与目录");
     public static string GroupCommands => T("Commands", "命令");
-    public static string GroupTabs => T("Open documents", "已打开");
-    public static string GroupRecent => T("Recent", "最近");
-    public static string GroupOutline => T("Contents", "目录");
+    public static string TypePageFormat => T("Type a page number from 1 to {0}", "输入 1 到 {0} 之间的页码");
     public static string GoToPageFormat => T("Go to page {0}", "跳转到第 {0} 页");
     public static string FindInDocumentFormat => T("Find “{0}” in document", "在文档中查找“{0}”");
 
@@ -336,7 +345,12 @@ public static class Strings
     public static string PasswordWrong => T("That password didn’t work. Try again.", "密码不正确，请重试。");
     public static string Password => T("Password", "密码");
     public static string Unlock => T("Unlock", "解锁");
-    public static string OpenFailedFormat => T("Couldn’t open {0}", "无法打开 {0}");
+    public static string OpenFailedFormat => T("{0} can’t be read. Is its drive still connected?", "无法读取 {0}，请检查其所在的驱动器是否仍然连接。");
+    public static string OpenTooLargeFormat => T("{0} can’t be opened. It is larger than 4 GB.", "无法打开 {0}：文件大于 4 GB。");
+    public static string OpenProtectionFormat => T("{0} can’t be opened. It is protected in a way pdf-x does not support.", "无法打开 {0}：不支持它的加密方式。");
+    public static string OpenDamagedFormat => T("{0} can’t be opened. It is damaged, or not a PDF.", "无法打开 {0}：文件已损坏，或不是 PDF。");
+    public static string OpenInUseFormat => T("{0} can’t be opened because another program is using it.", "无法打开 {0}：另一个程序正在使用它。");
+    public static string OpenDeniedFormat => T("{0} can’t be opened. You don’t have permission to read it.", "无法打开 {0}：你没有读取它的权限。");
     public static string FileMissingFormat => T("{0} is no longer at its old location.", "{0} 已不在原来的位置。");
     public static string CopiedPath => T("Path copied", "已复制路径");
     public static string MarkSetFormat => T("Mark {0} set", "已设置标记 {0}");
@@ -346,15 +360,16 @@ public static class Strings
     public static string EarlierNotesKeptFormat => T(
         "{0} has changed too much to carry over the notes on its earlier version. They are kept with that version.",
         "{0} 改动过大，无法沿用旧版本上的批注。这些批注仍随旧版本保留。");
+    public static string NoteHasNoPlace => T("This highlight no longer exists, so the note can’t be saved. Copy the text if you want to keep it.", "此高亮已不存在，无法保存批注。如需保留，请复制以上文字。");
+    public static string OutOfReach => T("The file can’t be read right now. Is its drive still connected?", "暂时无法读取文件，请检查其所在的驱动器是否仍然连接。");
     public static string HighlightGone => T("This highlight no longer exists", "此高亮已不存在");
     public static string CopyFailed => T("Couldn’t copy: another app is using the clipboard", "无法复制：剪贴板正被其他应用占用");
     public static string NothingSelected => T("Select some text first", "请先选中文字");
     public static string NoLinksVisible => T("No links on screen", "当前画面没有链接");
-    public static string ExportedFormat => T("Exported to {0}", "已导出到 {0}");
-    public static string NoHighlightsToExport => T("There are no highlights to export yet", "还没有可导出的高亮");
     public static string SyncTexMissing => T("SyncTeX isn’t available for this document", "此文档没有可用的 SyncTeX 数据");
+    public static string SyncTexLookupFailed => T("SyncTeX could not look up the place of this source line.", "SyncTeX 无法查找此源代码行对应的位置。");
+    public static string SyncTexFailed => T("The editor for LaTeX source could not be started. Check its command in Settings.", "无法启动 LaTeX 源码编辑器，请在设置中检查其命令。");
     public static string SyncTexNoMatch => T("No source line matches this spot", "这个位置没有对应的源码行");
-    public static string Ok => T("OK", "好");
     public static string AboutBody => T(
         "A fast, native PDF reader for Windows.\nBuilt with WinUI 3, Win2D and PDFium.",
         "为 Windows 打造的原生高速 PDF 阅读器。\n基于 WinUI 3、Win2D 与 PDFium 构建。");
@@ -393,6 +408,10 @@ public static class Strings
     public static string Back => T("Back", "返回");
     public static string Forward => T("Forward", "前进");
     public static string NextField => T("Next form field (with Shift: previous)", "下一个表单域（加 Shift：上一个）");
+    public static string PreviousDocument => T("Previous document", "上一个文档");
+    public static string NumberedDocument => T("Go to an open document by its number", "按序号切换到已打开的文档");
+    public static string NextMatch => T("Next result", "下一个结果");
+    public static string PreviousMatch => T("Previous result", "上一个结果");
     public static string NextDocument => T("Next document", "下一个文档");
     public static string InverseSearch => T("Jump to LaTeX source (SyncTeX)", "跳转到 LaTeX 源码（SyncTeX）");
     public static string DoubleClick => T("Ctrl+Double-click", "Ctrl+双击");
@@ -425,7 +444,7 @@ public static class Strings
         ("t / o", T("Sidebar / contents", "边栏 / 目录")),
         ("i / y", T("Highlight / copy the selection", "高亮 / 复制选中文字")),
         ("gt / gT", T("Next / previous tab", "下一个 / 上一个标签页")),
-        (":", T("Command palette", "命令面板")),
+        (":", CommandPalette),
         ("Esc", T("Cancel pending keys, close hints and previews", "取消未完成的按键，关闭提示与预览")),
     ];
 
@@ -461,6 +480,8 @@ public static class Strings
             IsChinese ? $"高亮：{text}{(note.Length > 0 ? $"；批注：{note}" : "")}"
             : $"Highlight: {text}{(note.Length > 0 ? $"; note: {note}" : "")}",
     };
+    public static string UnreadPages(int count) =>
+        IsChinese ? $"有 {count} 页无法读取" : count == 1 ? "1 page can’t be read" : $"{count} pages can’t be read";
     public static string ResultCount(int count, bool capped) =>
         IsChinese ? $"{count}{(capped ? "+" : "")} 个结果" : count == 1 ? "1 result" : $"{count}{(capped ? "+" : "")} results";
     public static string MatchPosition(int index, int count) => count == 0 ? "" : $"{index} / {count}";

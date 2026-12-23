@@ -11,9 +11,9 @@ namespace PdfX.ViewModels;
 public sealed partial class OutlineItem(OutlineNode node, int depth, Func<int, string> pageLabel) : ObservableObject
 {
     public string Title { get; } = string.IsNullOrWhiteSpace(node.Title) ? "—" : node.Title.Trim();
-    public PdfDestination? Destination { get; } = node.Destination;
-    public int PageIndex { get; } = node.Destination?.PageIndex ?? -1;
-    public string PageText { get; } = node.Destination is { } d ? pageLabel(d.PageIndex) : "";
+    public PageTarget? Target { get; } = node.Target;
+    public int PageIndex { get; } = node.Target?.PageIndex ?? -1;
+    public string PageText { get; } = node.Target is { } t ? pageLabel(t.PageIndex) : "";
     public int Depth { get; } = depth;
     public IReadOnlyList<OutlineItem> Children { get; } = Build(node.Children, pageLabel, depth + 1);
     public override string ToString() => PageText.Length > 0 ? $"{Title}, {Strings.PageNamed(PageText)}" : Title;
@@ -62,6 +62,9 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
     public double PageWidth { get; } = Fit(size, rotation).Width;
     public double PageHeight { get; } = Fit(size, rotation).Height;
 
+    /// <summary>What the page is drawn on, until its picture is there and around it.</summary>
+    public Brush Paper => new SolidColorBrush(PageThumbnails.PaperOf(tab.Appearance));
+
     [ObservableProperty]
     public partial ImageSource? Image { get; set; }
 
@@ -86,13 +89,17 @@ public sealed partial class ThumbnailItem(DocumentTab tab, int pageIndex, PdfSiz
         try
         {
             var px = Math.Max(48, (int)Math.Ceiling(PageWidth * rasterScale));
-            var image = await PageThumbnails.RenderAsync(tab.Document, PageIndex, px, rotation, cts.Token);
+            var image = await PageThumbnails.RenderAsync(tab.Document, PageIndex, px, rotation, tab.Appearance, cts.Token);
             // A recycled-then-realized cell has a newer request in flight; this one is stale.
             if (image is not null && ReferenceEquals(_cts, cts)) Image = image;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (ReferenceEquals(_cts, cts)) _requested = false; // stays blank, may retry when re-realized
+            // Out of reach, unlike a damaged page, it may be there again in a moment; while it is shown, that is worth waiting for.
+            if (ex is PdfLoadException { Problem: PdfLoadProblem.Unreadable }) await Task.Delay(2000);
+            if (!ReferenceEquals(_cts, cts)) return;
+            _requested = false; // a damaged one stays blank until it is shown again
+            if (ex is PdfLoadException { Problem: PdfLoadProblem.Unreadable }) Realize(rasterScale);
         }
     }
 

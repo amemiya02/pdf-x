@@ -10,6 +10,11 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
+        <!-- Over the page (in a narrow window) it needs a ground of its own; beside it, it stands on the window's. -->
+        <Border Grid.RowSpan="2" Visibility="{x:Bind ViewModel.IsCompact, Mode=OneWay}"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" BorderThickness="0,0,1,0"/>
+
         <!-- Header: the window's sidebar toggle sits at the far left (owned by MainWindow);
              the panel switcher sits at the right. The gap between them drags the window. -->
         <StackPanel x:Name="PanelSwitcher" Orientation="Horizontal" Spacing="2"
@@ -26,12 +31,17 @@
                           IsChecked="{x:Bind ViewModel.IsHighlightsPanel, Mode=OneWay}" Click="Highlights_Click"
                           ToolTipService.ToolTip="{x:Bind local:Strings.Highlights}"
                           AutomationProperties.Name="{x:Bind local:Strings.Highlights}"/>
+            <ToggleButton Style="{StaticResource ChromeToggle}" Content="&#xE721;"
+                          Visibility="{x:Bind ViewModel.IsSearching, Mode=OneWay}"
+                          IsChecked="{x:Bind ViewModel.IsSearchPanel, Mode=OneWay}" Click="Search_Click"
+                          ToolTipService.ToolTip="{x:Bind local:Strings.SearchResults}"
+                          AutomationProperties.Name="{x:Bind local:Strings.SearchResults}"/>
         </StackPanel>
 
         <!-- Thumbnails: a wrapping grid, so a wider sidebar simply shows more columns. -->
-        <GridView x:Name="ThumbnailGrid" Grid.Row="1" Padding="10,2,6,12"
+        <GridView x:Name="ThumbnailGrid" Grid.Row="1" Padding="8,4,8,16"
                   ItemsSource="{x:Bind ViewModel.ActiveTab.Thumbnails, Mode=OneWay}"
-                  Visibility="{x:Bind ViewModel.ShowThumbnails, Mode=OneWay}"
+                  Visibility="{x:Bind ViewModel.IsThumbnailsPanel, Mode=OneWay}"
                   SelectionMode="Single" IsItemClickEnabled="True"
                   ItemClick="Thumbnail_ItemClick"
                   ItemContainerStyle="{StaticResource PlainGridItem}"
@@ -51,21 +61,21 @@
                         </Grid.RowDefinitions>
                         <Grid Width="{x:Bind PageWidth}" Height="{x:Bind PageHeight}"
                               HorizontalAlignment="Center" VerticalAlignment="Bottom">
-                            <Border Background="White" BorderThickness="1"
-                                    BorderBrush="{ThemeResource ThumbnailStrokeBrush}">
+                            <Border Background="{x:Bind Paper}" BorderThickness="1" CornerRadius="{StaticResource RadiusPaper}"
+                                    BorderBrush="{ThemeResource PaperEdgeBrush}">
                                 <Image Source="{x:Bind Image, Mode=OneWay}" Stretch="Fill"/>
                             </Border>
                             <!-- The page being read wears the accent colour, as in Preview. -->
-                            <Border Margin="-3" CornerRadius="4" BorderThickness="2"
+                            <Border Margin="-4" CornerRadius="{StaticResource RadiusControl}" BorderThickness="2"
                                     BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
                                     Visibility="{x:Bind IsCurrent, Mode=OneWay}"/>
                         </Grid>
                         <Grid Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <TextBlock Text="{x:Bind Label, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"/>
-                            <Border CornerRadius="8" Padding="7,0,7,1" Margin="-7,0"
+                            <Border CornerRadius="{StaticResource RadiusCard}" Padding="8,0" Margin="-8,0"
                                     Background="{ThemeResource AccentFillColorDefaultBrush}"
                                     Visibility="{x:Bind IsCurrent, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind Label, Mode=OneWay}" FontSize="12" Typography.NumeralAlignment="Tabular"
+                                <TextBlock Text="{x:Bind Label, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"
                                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
                             </Border>
                         </Grid>
@@ -75,7 +85,7 @@
         </GridView>
 
         <!-- Table of contents -->
-        <Grid Grid.Row="1" Visibility="{x:Bind ViewModel.ShowOutline, Mode=OneWay}">
+        <Grid Grid.Row="1" Visibility="{x:Bind ViewModel.IsOutlinePanel, Mode=OneWay}">
             <TreeView x:Name="OutlineTree" Margin="2,0,0,0"
                       ItemsSource="{x:Bind ViewModel.ActiveTab.Outline, Mode=OneWay}"
                       SelectionMode="Single" CanDragItems="False" CanReorderItems="False" AllowDrop="False"
@@ -89,7 +99,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="{x:Bind Title}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyText}"
                                            ToolTipService.ToolTip="{x:Bind Title}"/>
                                 <TextBlock Grid.Column="1" Text="{x:Bind PageText}"
                                            Style="{StaticResource NumericCaptionText}" VerticalAlignment="Center"/>
@@ -98,15 +108,21 @@
                     </DataTemplate>
                 </TreeView.ItemTemplate>
             </TreeView>
-            <TextBlock Text="{x:Bind local:Strings.NoOutline}" Style="{StaticResource CaptionText}"
-                       TextWrapping="Wrap" TextAlignment="Center" Margin="24,40,24,0"
-                       HorizontalAlignment="Center" VerticalAlignment="Top"
-                       Visibility="{x:Bind ViewModel.ActiveTab.ShowOutlineEmpty, Mode=OneWay, FallbackValue=Collapsed}"/>
+            <TextBlock Text="{x:Bind ViewModel.ActiveTab.OutlineNotice, Mode=OneWay, FallbackValue=''}" Style="{StaticResource EmptyText}"/>
         </Grid>
 
         <!-- Highlights -->
-        <Grid Grid.Row="1" Visibility="{x:Bind ViewModel.ShowHighlights, Mode=OneWay}">
-            <ListView x:Name="HighlightList" Padding="4,0,4,12"
+        <Grid Grid.Row="1" Visibility="{x:Bind ViewModel.IsHighlightsPanel, Mode=OneWay}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid Margin="16,0,8,4" Visibility="{x:Bind ViewModel.ActiveTab.HasHighlights, Mode=OneWay, FallbackValue=Collapsed}">
+                <TextBlock Text="{x:Bind ViewModel.ActiveTab.HighlightSummary, Mode=OneWay, FallbackValue=''}"
+                           Style="{StaticResource SectionHeaderText}" VerticalAlignment="Center"/>
+                <Button x:Name="ExportButton" Style="{StaticResource ChromeSmallButton}" Content="&#xEDE1;" HorizontalAlignment="Right"/>
+            </Grid>
+            <ListView x:Name="HighlightList" Grid.Row="1" Padding="4,0,4,16"
                       ItemsSource="{x:Bind ViewModel.ActiveTab.Highlights, Mode=OneWay}"
                       ItemContainerStyle="{StaticResource PlainListItem}"
                       SelectionMode="None" IsItemClickEnabled="True" ItemClick="Highlight_ItemClick"
@@ -114,20 +130,17 @@
                       AutomationProperties.Name="{x:Bind local:Strings.Highlights}">
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="vm:HighlightItem">
-                        <Grid Padding="10,8,10,9" ColumnSpacing="10" Background="Transparent">
+                        <Grid Padding="12,8" ColumnSpacing="12" Background="Transparent">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="3"/>
+                                <ColumnDefinition Width="4"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Border CornerRadius="1.5" Background="{x:Bind Swatch, Mode=OneWay}"/>
-                            <StackPanel Grid.Column="1" Spacing="3">
-                                <TextBlock Text="{x:Bind Quote}" FontSize="13" TextWrapping="Wrap" MaxLines="4"
-                                           TextTrimming="CharacterEllipsis" LineHeight="18"/>
-                                <TextBlock Text="{x:Bind Note, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" MaxLines="6"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            <Border CornerRadius="{StaticResource RadiusPaper}" Background="{x:Bind Swatch, Mode=OneWay}"/>
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Text="{x:Bind Quote}" Style="{StaticResource BodyText}" TextWrapping="Wrap" MaxLines="4"/>
+                                <TextBlock Text="{x:Bind Note, Mode=OneWay}" Style="{StaticResource CaptionText}" TextWrapping="Wrap" MaxLines="6"
                                            Visibility="{x:Bind HasNote, Mode=OneWay}"/>
-                                <TextBlock Text="{x:Bind PageText, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"
-                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                                <TextBlock Text="{x:Bind PageText, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"/>
                                 <TextBlock Text="{x:Bind local:Strings.DetachedHighlight}" Style="{StaticResource CaptionText}"
                                            TextWrapping="Wrap" Visibility="{x:Bind IsDetached}"
                                            Foreground="{ThemeResource SystemFillColorCautionBrush}"/>
@@ -136,41 +149,36 @@
                     </DataTemplate>
                 </ListView.ItemTemplate>
             </ListView>
-            <TextBlock Text="{x:Bind local:Strings.NoHighlights}" Style="{StaticResource CaptionText}"
-                       TextWrapping="Wrap" TextAlignment="Center" Margin="24,40,24,0"
-                       HorizontalAlignment="Center" VerticalAlignment="Top"
+            <TextBlock Grid.RowSpan="2" Text="{x:Bind local:Strings.NoHighlights}" Style="{StaticResource EmptyText}"
                        Visibility="{x:Bind ViewModel.ActiveTab.ShowHighlightsEmpty, Mode=OneWay, FallbackValue=Collapsed}"/>
         </Grid>
 
-        <!-- Search results take over the sidebar while a query is active. -->
-        <Grid Grid.Row="1" Visibility="{x:Bind ViewModel.ShowSearchResults, Mode=OneWay}">
+        <!-- Search results: a panel that is there while something is searched for. -->
+        <Grid Grid.Row="1" Visibility="{x:Bind ViewModel.IsSearchPanel, Mode=OneWay}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
             <TextBlock Text="{x:Bind ViewModel.ActiveTab.FindSummary, Mode=OneWay, FallbackValue=''}"
-                       Style="{StaticResource SectionHeaderText}" Margin="16,4,16,8"/>
-            <ListView x:Name="ResultList" Grid.Row="1" Padding="4,0,4,12"
+                       Style="{StaticResource SectionHeaderText}" TextWrapping="Wrap" Margin="16,4,16,8"/>
+            <ListView x:Name="ResultList" Grid.Row="1" Padding="4,0,4,16"
                       ItemsSource="{x:Bind ViewModel.ActiveTab.Hits, Mode=OneWay}"
                       SelectedIndex="{x:Bind ViewModel.ActiveTab.ActiveHitIndex, Mode=OneWay, FallbackValue=-1}"
                       ItemContainerStyle="{StaticResource PlainListItem}"
-                      SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Result_ItemClick">
+                      SelectionMode="Single" IsItemClickEnabled="True" ItemClick="Result_ItemClick"
+                      AutomationProperties.Name="{x:Bind local:Strings.SearchResults}">
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="vm:SearchHitItem">
-                        <Grid Padding="12,7,12,8" ColumnSpacing="10">
+                        <Grid Padding="12,8" ColumnSpacing="12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock FontSize="12" TextWrapping="Wrap" MaxLines="2" LineHeight="17"
-                                       TextTrimming="CharacterEllipsis"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}">
+                            <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" MaxLines="2">
                                 <Run Text="{x:Bind Before}"/><Run Text="{x:Bind Match}" FontWeight="SemiBold"
                                      Foreground="{ThemeResource TextFillColorPrimaryBrush}"/><Run Text="{x:Bind After}"/>
                             </TextBlock>
-                            <TextBlock Grid.Column="1" Text="{x:Bind PageText}" VerticalAlignment="Top"
-                                       Style="{StaticResource NumericCaptionText}"
-                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                            <TextBlock Grid.Column="1" Text="{x:Bind PageText}" VerticalAlignment="Top" Style="{StaticResource NumericCaptionText}"/>
                         </Grid>
                     </DataTemplate>
                 </ListView.ItemTemplate>

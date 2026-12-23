@@ -23,42 +23,36 @@
                             DoubleClicked="SplitSizer_DoubleClicked"/>
         </Grid>
 
-        <!-- Find: a small field that drops in at the top right, the way browsers do it. -->
-        <controls:Card x:Name="FindBar" Style="{StaticResource FloatingSurface}" Visibility="Collapsed"
-                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,24,0" Padding="6,5,5,5">
-            <StackPanel Orientation="Horizontal" Spacing="2">
-                <TextBox x:Name="FindBox" Width="220" Height="30" MinHeight="30" Padding="8,5,6,5" FontSize="13"
-                         PlaceholderText="{x:Bind local:Strings.FindPlaceholder}" IsSpellCheckEnabled="False"
-                         TextChanged="FindBox_TextChanged" PreviewKeyDown="FindBox_PreviewKeyDown"/>
-                <TextBlock x:Name="FindCount" Style="{StaticResource NumericCaptionText}" MinWidth="52"
-                           TextAlignment="Center" VerticalAlignment="Center" Margin="6,0,2,0"/>
-                <ToggleButton x:Name="CaseToggle" Style="{StaticResource ChromeToggle}" Width="30"
-                              FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="12"
-                              Content="Aa" Click="FindOption_Click"
+        <!-- Find: a small field that drops in at the top right, the way browsers do it. The window may be narrower
+             than it would like to be; then the field gives way. -->
+        <controls:Card x:Name="FindBar" Style="{StaticResource FloatingSurface}" Visibility="Collapsed" MaxWidth="520"
+                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12,12,24,0" Padding="6" ColumnSpacing="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="FindBoxColumn" Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="FindBox" MinWidth="80" PlaceholderText="{x:Bind local:Strings.FindPlaceholder}" IsSpellCheckEnabled="False"
+                     AutomationProperties.Name="{x:Bind local:Strings.FindPlaceholder}"
+                     TextChanged="FindBox_TextChanged" PreviewKeyDown="FindBox_PreviewKeyDown"/>
+            <TextBlock x:Name="FindCount" Grid.Column="1" Text="{x:Bind Tab.FindCountText, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"
+                       MinWidth="72" Margin="6,0" TextAlignment="Center" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                <ToggleButton x:Name="CaseToggle" Style="{StaticResource ChromeTextToggle}" Content="Aa" Click="FindOption_Click"
                               ToolTipService.ToolTip="{x:Bind local:Strings.MatchCase}"
                               AutomationProperties.Name="{x:Bind local:Strings.MatchCase}"/>
-                <ToggleButton x:Name="WordToggle" Style="{StaticResource ChromeToggle}" Width="30" Click="FindOption_Click"
+                <ToggleButton x:Name="WordToggle" Style="{StaticResource ChromeTextToggle}" Click="FindOption_Click"
                               ToolTipService.ToolTip="{x:Bind local:Strings.WholeWord}"
                               AutomationProperties.Name="{x:Bind local:Strings.WholeWord}">
-                    <TextBlock Text="ab" TextDecorations="Underline" FontSize="12"
-                               FontFamily="{ThemeResource ContentControlThemeFontFamily}"/>
+                    <TextBlock Text="ab" TextDecorations="Underline"/>
                 </ToggleButton>
-                <ToggleButton x:Name="RegexToggle" Style="{StaticResource ChromeToggle}" Width="30"
-                              FontFamily="{ThemeResource ContentControlThemeFontFamily}" FontSize="12"
-                              Content=".*" Click="FindOption_Click"
+                <ToggleButton x:Name="RegexToggle" Style="{StaticResource ChromeTextToggle}" Content=".*" Click="FindOption_Click"
                               ToolTipService.ToolTip="{x:Bind local:Strings.UseRegex}"
                               AutomationProperties.Name="{x:Bind local:Strings.UseRegex}"/>
-                <Border Width="1" Height="16" Margin="4,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-                <Button Style="{StaticResource ChromeButton}" Width="30" Height="28" FontSize="12" Content="&#xE70E;"
-                        Click="FindPrevious_Click"
-                        ToolTipService.ToolTip="{x:Bind local:Strings.Previous}"
-                        AutomationProperties.Name="{x:Bind local:Strings.Previous}"/>
-                <Button Style="{StaticResource ChromeButton}" Width="30" Height="28" FontSize="12" Content="&#xE70D;"
-                        Click="FindNext_Click"
-                        ToolTipService.ToolTip="{x:Bind local:Strings.Next}"
-                        AutomationProperties.Name="{x:Bind local:Strings.Next}"/>
-                <Button Style="{StaticResource ChromeButton}" Width="30" Height="28" FontSize="10" Content="&#xE8BB;"
-                        Click="FindClose_Click"
+                <Border Style="{StaticResource GroupDivider}"/>
+                <Button x:Name="FindPreviousButton" Style="{StaticResource ChromeSmallButton}" Content="&#xE70E;"/>
+                <Button x:Name="FindNextButton" Style="{StaticResource ChromeSmallButton}" Content="&#xE70D;"/>
+                <Button Style="{StaticResource ChromeSmallButton}" Content="&#xE8BB;" Click="FindClose_Click"
                         ToolTipService.ToolTip="{x:Bind local:Strings.Close}"
                         AutomationProperties.Name="{x:Bind local:Strings.Close}"/>
             </StackPanel>
@@ -67,19 +61,19 @@
         <!-- Appears beside a fresh selection: copy, five inks, a note. -->
         <Canvas x:Name="SelectionLayer">
             <controls:Card x:Name="SelectionBar" Style="{StaticResource FloatingSurface}" Visibility="Collapsed" Padding="4">
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button Style="{StaticResource ChromeButton}" Width="32" Height="28" FontSize="14" Content="&#xE8C8;"
+                <StackPanel Orientation="Horizontal">
+                    <Button Style="{StaticResource ChromeSmallButton}" Content="&#xE8C8;"
                             Click="SelectionCopy_Click"
                             ToolTipService.ToolTip="{x:Bind local:Strings.Copy}"
                             AutomationProperties.Name="{x:Bind local:Strings.Copy}"/>
-                    <Border Width="1" Height="16" Margin="4,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-                    <StackPanel x:Name="InkRow" Orientation="Horizontal" Spacing="0"/>
-                    <Border Width="1" Height="16" Margin="4,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-                    <Button Style="{StaticResource ChromeButton}" Width="32" Height="28" FontSize="14" Content="&#xE70B;"
+                    <Border Style="{StaticResource GroupDivider}"/>
+                    <StackPanel x:Name="InkRow" Orientation="Horizontal"/>
+                    <Border Style="{StaticResource GroupDivider}"/>
+                    <Button Style="{StaticResource ChromeSmallButton}" Content="&#xE70B;"
                             Click="SelectionNote_Click"
                             ToolTipService.ToolTip="{x:Bind local:Strings.AddNote}"
                             AutomationProperties.Name="{x:Bind local:Strings.AddNote}"/>
-                    <Button Style="{StaticResource ChromeButton}" Width="32" Height="28" FontSize="14" Content="&#xE721;"
+                    <Button Style="{StaticResource ChromeSmallButton}" Content="&#xE721;"
                             Click="SelectionSearch_Click"
                             ToolTipService.ToolTip="{x:Bind local:Strings.SearchSelection}"
                             AutomationProperties.Name="{x:Bind local:Strings.SearchSelection}"/>
@@ -87,18 +81,17 @@
             </controls:Card>
         </Canvas>
 
-        <!-- Page indicator: shows while you move, then gets out of the way. -->
-        <controls:Card x:Name="PagePill" Style="{StaticResource FloatingSurface}" CornerRadius="14"
-                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,20"
-                Padding="14,5,14,6" Tapped="PagePill_Tapped">
-            <TextBlock x:Name="PagePillText" FontSize="12" Typography.NumeralAlignment="Tabular"/>
+        <!-- In full screen, where the title bar with the page number is out of sight: shows while you move. -->
+        <controls:Card x:Name="PagePill" Style="{StaticResource FloatingSurface}" CornerRadius="{StaticResource RadiusPill}"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,24" Padding="16,6">
+            <TextBlock Text="{x:Bind Tab.PageLabel, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"/>
         </controls:Card>
 
         <!-- Pending Vim keys ("12g", "m"), bottom right, only while a sequence is open. -->
         <controls:Card x:Name="KeyEcho" Style="{StaticResource FloatingSurface}" Visibility="Collapsed"
-                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,20" Padding="10,4,10,5"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,24" Padding="12,6"
                 IsHitTestVisible="False">
-            <TextBlock x:Name="KeyEchoText" FontSize="12" FontFamily="Cascadia Mono, Consolas"/>
+            <TextBlock x:Name="KeyEchoText" Style="{StaticResource CaptionText}" FontFamily="{StaticResource CodeFont}"/>
         </controls:Card>
     </Grid>
 </UserControl>

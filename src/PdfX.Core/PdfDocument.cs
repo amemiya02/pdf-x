@@ -39,6 +39,7 @@ public sealed partial class PdfDocument
     private (long Length, DateTime WriteTimeUtc) _openedStamp; // of the open file, which a path need not lead to for ever
     private PdfSize[] _sizes = [];
     private IReadOnlyList<PdfSize> _sizesView = [];
+    private DocumentText _text = null!; // from the moment it is open
     private int _refs; // guarded by RegistryGate
 
     private PdfDocument(string path)
@@ -91,14 +92,8 @@ public sealed partial class PdfDocument
     /// <summary>Rotation-applied size of every page in points. Available synchronously after open.</summary>
     public IReadOnlyList<PdfSize> PageSizes => _sizesView;
 
-    public Task<IReadOnlyList<OutlineNode>> GetOutlineAsync(CancellationToken ct = default)
-    {
-        if (ct.IsCancellationRequested)
-            return Task.FromCanceled<IReadOnlyList<OutlineNode>>(ct);
-        if (_outline is { } cached)
-            return Task.FromResult(cached);
-        return RunAsync(native => _outline ??= native.ReadOutline(), MetadataPriority, ct);
-    }
+    public Task<IReadOnlyList<OutlineNode>> GetOutlineAsync(CancellationToken ct = default) =>
+        OnceAsync(() => _outline, native => native.ReadOutline(), outline => _outline = outline, MetadataPriority, ct);
 
     /// <summary>
     /// The document's own page names ("iv", "A-3"), one per page, or null when they are simply 1, 2, 3….
@@ -106,7 +101,7 @@ public sealed partial class PdfDocument
     public Task<IReadOnlyList<string>?> GetPageLabelsAsync()
     {
         lock (_indexGate)
-            return _pageLabels ??= ReadPageLabelsAsync();
+            return _pageLabels is null or { IsFaulted: true } ? _pageLabels = ReadPageLabelsAsync() : _pageLabels;
     }
 
     private async Task<IReadOnlyList<string>?> ReadPageLabelsAsync()
@@ -196,7 +191,7 @@ public sealed partial class PdfDocument
                 throw new IOException("A copy cannot replace the file it is made from.");
             if (highlights.Count == 0 && await OnPdfiumAsync(() => _entries.Count).ConfigureAwait(false) == 0)
             {
-                var source = await OnPdfiumAsync(() => { EnsureUnchanged(); return Native.Source; }).ConfigureAwait(false);
+                using var source = await OnPdfiumAsync(() => { EnsureUnchanged(); return new FileSource(Native.Source); }).ConfigureAwait(false);
                 await Task.Run(() =>
                 {
                     using var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 0);
@@ -210,10 +205,13 @@ public sealed partial class PdfDocument
                     ct.ThrowIfCancellationRequested();
                     entered = _entered;
                     using var native = OpenPrivate();
-                    native.AddHighlights(highlights, ct);
                     using var copy = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
-                    native.Save(copy, ct);
-                    return true;
+                    return native.Read(n =>
+                    {
+                        n.AddHighlights(highlights, ct);
+                        n.Save(copy, ct);
+                        return true;
+                    });
                 }).ConfigureAwait(false);
             }
             await OnPdfiumAsync(() => { EnsureUnchanged(); return true; }).ConfigureAwait(false); // while it was being read, too
@@ -253,64 +251,81 @@ public sealed partial class PdfDocument
     {
         EnsureUnchanged();
         var native = Native.OpenAgain(_password);
-        try { FillIn(native); }
+        try
+        {
+            native.Read(n =>
+            {
+                FillIn(n);
+                return true;
+            });
+            return native;
+        }
         catch
         {
             native.Dispose();
             throw;
         }
-        return native;
+    }
+
+    /// <summary>Fills in what has been filled in here.</summary>
+    private void FillIn(NativeDocument other)
+    {
+        foreach (var entry in _entries) other.Fill(entry);
     }
 
     private void EnsureUnchanged()
     {
-        if (Native.Source.Stamp != _openedStamp)
-            throw new PdfFileChangedException();
+        var native = _native ?? throw new ObjectDisposedException(nameof(PdfDocument));
+        try
+        {
+            if (native.Source.Stamp != _openedStamp)
+                throw new PdfFileChangedException();
+        }
+        catch (IOException) { native.GiveUp(); } // the handle has not outlived a drive that was gone; it is opened anew
     }
 
-    /// <summary>Text layer, cached in a bounded LRU.</summary>
+    /// <summary>Text layer with the place of every character, cached for the pages used last.</summary>
     public Task<PageText> GetPageTextAsync(int pageIndex, CancellationToken ct = default) =>
-        GetPageTextAsync(pageIndex, MetadataPriority, cache: true, ct);
+        GetPageTextAsync(pageIndex, RenderPriority.Visible, cache: true, ct);
 
-    /// <summary>
-    /// <paramref name="cache"/> = false serves cached text but does not insert, so bulk scans
-    /// (Smart Jump indexing) do not flush the pages the user is looking at.
-    /// </summary>
-    internal Task<PageText> GetPageTextAsync(int pageIndex, int priority, bool cache, CancellationToken ct)
+    /// <param name="cache">False for one of many pages, so that those being looked at stay in the cache.</param>
+    internal Task<PageText> GetPageTextAsync(int pageIndex, RenderPriority priority, bool cache, CancellationToken ct)
     {
         ValidatePage(pageIndex);
-        if (ct.IsCancellationRequested)
-            return Task.FromCanceled<PageText>(ct);
-        if (_texts.TryGet(pageIndex, out var cached))
-            return Task.FromResult(cached);
-        return RunAsync(native =>
+        return OnceAsync(() => _texts.TryGet(pageIndex, out var known) ? known : null, native => native.ExtractText(pageIndex), text =>
         {
-            if (_texts.TryGet(pageIndex, out var text))
-                return text;
-            text = native.ExtractText(pageIndex);
             if (cache)
                 _texts.Add(pageIndex, text);
-            return text;
-        }, priority, ct);
+            _text.Add(new PageProse(pageIndex, text.Text, text.Lines));
+        }, (int)priority, ct);
     }
+
+    /// <summary>The text of the whole document, for what goes through all of it.</summary>
+    internal DocumentText Text => _text;
+
+    /// <summary>Reads a page for <see cref="Text"/>, leaving alone the cache of the pages being looked at.</summary>
+    internal Task<PageProse> ReadProseAsync(int pageIndex, int priority, CancellationToken ct) =>
+        OnceAsync(() => _text.TryGet(pageIndex), native => native.ExtractProse(pageIndex), _text.Add, priority, ct);
+
+    /// <summary>True once every page has been read, by a search for example, and none has any text: a scan.</summary>
+    public bool IsKnownToHaveNoText => _text.IsKnownToBeEmpty;
 
     /// <summary>Link annotations of a page (internal destinations and URIs), cached.</summary>
     public Task<IReadOnlyList<PageLink>> GetLinksAsync(int pageIndex, CancellationToken ct = default)
     {
         ValidatePage(pageIndex);
-        if (ct.IsCancellationRequested)
-            return Task.FromCanceled<IReadOnlyList<PageLink>>(ct);
-        if (_links.TryGet(pageIndex, out var cached))
-            return Task.FromResult(cached);
-        return RunAsync(native =>
-        {
-            if (!_links.TryGet(pageIndex, out var links))
-            {
-                links = native.ReadLinks(pageIndex);
-                _links.Add(pageIndex, links);
-            }
-            return links;
-        }, MetadataPriority, ct);
+        return OnceAsync(() => _links.TryGet(pageIndex, out var known) ? known : null, native => native.ReadLinks(pageIndex),
+            links => _links.Add(pageIndex, links), MetadataPriority, ct);
+    }
+
+    /// <summary>The place on its page a link or an outline entry leads to; just the page if that cannot be loaded.</summary>
+    public async Task<PdfDestination> ResolveAsync(PageTarget target, CancellationToken ct = default)
+    {
+        ValidatePage(target.PageIndex);
+        if (target is { UserX: null, UserY: null })
+            return new PdfDestination(target.PageIndex, Zoom: target.Zoom);
+        try { return await RunAsync(native => native.Resolve(target), (int)RenderPriority.Urgent, ct).ConfigureAwait(false); }
+        catch (PdfLoadException) { return new PdfDestination(target.PageIndex); }
     }
 
     /// <summary>
@@ -326,13 +341,14 @@ public sealed partial class PdfDocument
         if (!float.IsFinite(request.Scale) || request.Scale <= 0)
             throw new ArgumentOutOfRangeException(nameof(request), "Scale must be positive.");
 
-        return PdfiumRequest<RenderedTile?>.Run(() => Native.Render(request), (int)priority, lifo: true,
+        return PdfiumRequest<RenderedTile?>.Run(() => Native.Read(native => native.Render(request)), (int)priority, lifo: true,
             ct, _lifetime.Token, defaultOnCancel: true);
     }
 
     /// <summary>
     /// Streams matches in page order beginning at <paramref name="startPage"/> and wrapping around.
-    /// Throws <see cref="ArgumentException"/> for an invalid regex before yielding anything.
+    /// Throws <see cref="ArgumentException"/> for an invalid regex before yielding anything, and
+    /// <see cref="PdfSearchIncompleteException"/> after everything else when pages could not be read.
     /// </summary>
     public IAsyncEnumerable<SearchHit> SearchAsync(SearchQuery query, int startPage = 0, CancellationToken ct = default)
     {
@@ -345,7 +361,11 @@ public sealed partial class PdfDocument
     /// Smart Jump. Finds textual references on a page ("Fig. 2", "Table 3", "Eq. (4)", "[12]",
     /// "Section 3.1") that are not covered by a real PDF link and resolves each to its target.
     /// </summary>
-    public Task<IReadOnlyList<ReferenceTarget>> FindReferencesAsync(int pageIndex, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ReferenceTarget>> FindReferencesAsync(int pageIndex, CancellationToken ct = default) =>
+        (await FindReferencesSoFarAsync(pageIndex, ct).ConfigureAwait(false)).Found;
+
+    /// <summary>The same, and whether that is all: with pages out of reach there may be more to be found later.</summary>
+    internal Task<(IReadOnlyList<ReferenceTarget> Found, bool IsAll)> FindReferencesSoFarAsync(int pageIndex, CancellationToken ct = default)
     {
         ValidatePage(pageIndex);
         return ReferenceResolver.FindAsync(this, pageIndex, ct);
@@ -392,16 +412,103 @@ public sealed partial class PdfDocument
     {
         lock (_indexGate)
         {
-            if (_referenceIndex is null || _referenceIndex.IsFaulted)
+            if (_referenceIndex is { IsCompletedSuccessfully: true, Result.IncompleteSince: { } since } && Environment.TickCount64 - since >= ReferencesAgainAfter)
+            {
+                _referenceIndex = null;
+                ReferencesAgainAfter = Math.Min(ReferencesAgainAfter * 2, 600_000);
+            }
+            if (_referenceIndex is null or { IsFaulted: true })
                 _referenceIndex = ReferenceIndex.BuildAsync(this, _lifetime.Token);
             return _referenceIndex;
         }
     }
 
-    private NativeDocument Native => _native ?? throw new ObjectDisposedException(nameof(PdfDocument));
+    /// <summary>Milliseconds until an index with pages missing is built again. Longer each time: a bad spot on a disk may be there for good, and takes long to fail.</summary>
+    internal int ReferencesAgainAfter { get; set; } = 5_000;
+
+    /// <summary>
+    /// What everything is asked of. After a failed read that is another instance: the one before may have kept what it
+    /// made of the missing part, and must not answer any more.
+    /// </summary>
+    /// <exception cref="PdfLoadException">The file is still out of reach.</exception>
+    private NativeDocument Native
+    {
+        get
+        {
+            var native = _native ?? throw new ObjectDisposedException(nameof(PdfDocument));
+            if (!native.IsSpoilt)
+                return native;
+            long begun = Environment.TickCount64;
+            // By its name first: an open handle does not outlive a drive that was gone. By the handle if there is another
+            // version under its name by now, or none.
+            if (begun >= _reopenAt && (Reopen(() => NativeDocument.Open(FilePath, _password)) ?? Reopen(() => native.OpenAgain(_password))) is { } fresh)
+            {
+                native.Dispose();
+                return _native = fresh;
+            }
+            // A share that is gone may take many seconds to say so, and all documents wait on this thread.
+            long now = Environment.TickCount64, took = now - begun;
+            if (took > SlowAttempt) _reopenAt = now + Math.Min(10 * took, 30_000);
+            throw new PdfLoadException("The file cannot be read at the moment.");
+        }
+    }
+
+    private long _reopenAt; // Environment.TickCount64
+
+    /// <summary>Milliseconds. After an attempt that fails and took longer there is a pause before the next.</summary>
+    internal static int SlowAttempt { get; set; } = 250;
+
+    /// <summary>The same version of the file with the same entries, or null if this way does not lead to it.</summary>
+    private NativeDocument? Reopen(Func<NativeDocument> open)
+    {
+        IReadOnlyCollection<int> without = [];
+        long begun = Environment.TickCount64;
+        while (true)
+        {
+            int known = without.Count;
+            NativeDocument? fresh = null;
+            try
+            {
+                fresh = open();
+                if (fresh.Source.Stamp == _openedStamp)
+                {
+                    fresh.LeaveOut(without);
+                    foreach (int page in _entries.Select(e => e.PageIndex).Distinct())
+                        fresh.Read(n => n.ReadFormFields(page));
+                    FillIn(fresh);
+                    if (!fresh.IsSpoilt)
+                        return fresh;
+                    // Another page that shows a field may have a bad spot for good. That is not to cost all the others.
+                    // Pages that share something bad come up one by one. If each takes long, do without any of them for now.
+                    without = Environment.TickCount64 - begun > SlowAttempt ? [.. fresh.LeftOut.Union(fresh.Lent)] : fresh.LeftOut;
+                }
+            }
+            catch (Exception ex) when (ex is PdfLoadException or IOException or UnauthorizedAccessException) { }
+            fresh?.Dispose();
+            if (without.Count == known)
+                return null; // it is not for want of such a page
+        }
+    }
 
     private Task<T> RunAsync<T>(Func<NativeDocument, T> work, int priority, CancellationToken ct) =>
-        PdfiumRequest<T>.Run(() => work(Native), priority, lifo: false, ct, _lifetime.Token);
+        PdfiumRequest<T>.Run(() => Native.Read(work), priority, lifo: false, ct, _lifetime.Token);
+
+    /// <summary>Reads something that is kept from then on. A request before this one may have read it by the time it is its turn.</summary>
+    private Task<T> OnceAsync<T>(Func<T?> known, Func<NativeDocument, T> read, Action<T> keep, int priority, CancellationToken ct) where T : class
+    {
+        if (ct.IsCancellationRequested)
+            return Task.FromCanceled<T>(ct);
+        if (known() is { } there)
+            return Task.FromResult(there);
+        return PdfiumRequest<T>.Run(() =>
+        {
+            if (known() is { } meanwhile)
+                return meanwhile;
+            T result = Native.Read(read);
+            keep(result);
+            return result;
+        }, priority, lifo: false, ct, _lifetime.Token);
+    }
 
     private void ValidatePage(int pageIndex) =>
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)pageIndex, (uint)PageCount, nameof(pageIndex));
@@ -421,9 +528,7 @@ public sealed partial class PdfDocument
                     _openedStamp = native.Source.Stamp;
                     _password = password;
                     IsPasswordProtected = !string.IsNullOrEmpty(password);
-                    _sizes = native.ReadPageSizes();
-                    Title = native.GetMetaText("Title");
-                    Author = native.GetMetaText("Author");
+                    (_sizes, Title, Author) = native.Read(n => (n.ReadPageSizes(), n.GetMetaText("Title"), n.GetMetaText("Author")));
                     LegacyDocumentId = ComputeLegacyId(FilePath, native.FileLength, _stamp.WriteTimeUtc.Ticks);
                     try { DocumentId = native.Source.ComputeContentId(); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { DocumentId = LegacyDocumentId; } // partly locked, still readable
@@ -437,6 +542,7 @@ public sealed partial class PdfDocument
                 return true;
             }, PdfiumThread.ControlPriority, lifo: false, CancellationToken.None, CancellationToken.None).ConfigureAwait(false);
             _sizesView = Array.AsReadOnly(_sizes);
+            _text = new DocumentText(this);
             return this;
         }
         catch (Exception ex)

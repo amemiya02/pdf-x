@@ -9,4 +9,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\PdfX.Core\PdfX.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Like the app and the PDFium it brings along. -->
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>windows</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
 </Project>

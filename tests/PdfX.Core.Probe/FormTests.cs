@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using PdfX.Core.Engine;
 
 namespace PdfX.Core.Probe;
 
@@ -25,6 +26,139 @@ internal static partial class Tests
     {
         using var tile = await doc.RenderAsync(new TileRequest(page, 1.5f, 0, 0, (int)(doc.PageSizes[page].Width * 1.5f), (int)(doc.PageSizes[page].Height * 1.5f)), RenderPriority.Visible);
         Bmp.Write(file, tile!);
+    }
+
+    /// <summary>
+    /// A document is opened anew after a failed read: what was filled in has to go with it, also what is filled in while the
+    /// file is out of reach, and on every page that shows the field.
+    /// </summary>
+    public static async Task FilledInOutOfReach(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "form-out-of-reach.pdf");
+        Fixtures.WriteBlankForm(path);
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            int blank = await Ink(doc, await Field(doc, "name"));
+            await doc.SetFieldTextAsync(await Field(doc, "name"), "Ada Lovelace");
+            await doc.SetFieldTextAsync(await Field(doc, "shared"), "both");
+            int filled = await Ink(doc, await Field(doc, "name")), shared = await Ink(doc, await Field(doc, "shared"));
+            var code = await Field(doc, "code");
+            bool refused = false;
+            using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                hold.Lock(0, hold.Length);
+                try { await doc.GetPageTextAsync(2); } catch (PdfLoadException ex) { refused = ex.Problem == PdfLoadProblem.Unreadable; }
+                try { await Ink(doc, await Field(doc, "name")); refused = false; } catch (PdfLoadException) { } // not without the entry, either
+                p.Check("fill: what is entered while the file is out of reach is taken", await doc.SetFieldTextAsync(code, "12345") && doc.EntryCount == 3);
+                hold.Unlock(0, hold.Length);
+            }
+            int again = await Ink(doc, await Field(doc, "name")), sharedAgain = await Ink(doc, await Field(doc, "shared"));
+            p.Check("fill: entries are kept while the file is out of reach", refused && filled > blank && again == filled && sharedAgain == shared && doc.HasUnsavedEntries,
+                $"{blank} dark, {filled} filled in, {again} afterwards; {shared}, {sharedAgain}");
+            p.Check("fill: and is there afterwards", (await Field(doc, "code")).Value == "12345" && await Ink(doc, code) > 50, (await Field(doc, "code")).Value);
+            p.Check("fill: and more can be filled in", await doc.PressFieldAsync(await Field(doc, "agree")) && (await Field(doc, "agree")).IsChecked);
+        }
+        finally { doc.Release(); }
+
+        // The entry itself is what finds the file out of reach: the page it is on is still there, another that shows it is not.
+        doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            var field = await Field(doc, "shared");
+            var areas = new List<FormArea>();
+            doc.FormChanged += areas.AddRange;
+            using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                // For the second time: opened anew, PDFium has not come across the other page yet.
+                hold.Lock(0, hold.Length);
+                try { await doc.GetPageTextAsync(2); } catch (PdfLoadException) { }
+                hold.Unlock(0, hold.Length);
+                await doc.GetPageTextAsync(0);
+                hold.Lock(0, hold.Length);
+                await doc.SetFieldTextAsync(field, "both");
+                hold.Unlock(0, hold.Length);
+            }
+            var other = await Field(doc, "shared", 1);
+            p.Check("fill: a page that shows the entry and is out of reach is drawn again", areas.Any(a => a.PageIndex == 1) && other.Value == "both" && await Ink(doc, other) > 100,
+                $"{string.Join(' ', areas)}: {other.Value}, {await Ink(doc, other)} dark");
+        }
+        finally { doc.Release(); }
+
+        // The file is gone for a moment and has lost a spot when it is back. Pages that can be read in a document opened now can
+        // be read in this one too, with a field filled in that they share. None is ever shown without it, or half.
+        string spread = Path.Combine(workDir, "form-bad-spot.pdf");
+        Fixtures.WriteBlankForm(path, FormVariant.SharedByThree);
+        var (againAfter, slowAttempt) = (NativeDocument.OpenedAgainAfter, PdfDocument.SlowAttempt);
+        NativeDocument.OpenedAgainAfter = 50;
+        var places = Fixtures.Spread(path, spread);
+        var healthy = await PdfDocument.OpenAsync(spread);
+        await healthy.SetFieldTextAsync(await Field(healthy, "shared"), "both");
+        string?[] whole = await Pages(healthy);
+        healthy.Release();
+        var lost = new List<string>();
+        var wrong = new List<string>();
+        int failures = 0;
+        foreach (var (at, length) in places)
+        // Visited while the spot is bad, or only the last page is and the others after that. And with a disk that takes long to fail.
+        foreach (var (visited, slow) in new[] { (true, false), (false, false), (true, true) })
+        {
+            PdfDocument.SlowAttempt = slow ? -1 : int.MaxValue; // whatever else the machine is doing
+            var mine = await PdfDocument.OpenAsync(spread);
+            await mine.SetFieldTextAsync(await Field(mine, "shared"), "both");
+            using (var hold = new FileStream(spread, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                hold.Lock(0, hold.Length);
+                await Pages(mine);
+                hold.Unlock(0, hold.Length);
+                hold.Lock(at, length);
+                int from = visited ? 0 : whole.Length - 1;
+                string?[] first = await Pages(mine, from), then = await Pages(mine, from); // the second time after pages that failed
+                failures += first.Count(f => f is null);
+                for (int page = 0; page < whole.Length; page++)
+                    if (first[page] is { } a && a != whole[page] || then[page] is { } b && b != whole[page]) wrong.Add($"page {page + 1} without {at}");
+                PdfDocument? now = null;
+                try { if (visited && !slow) now = await PdfDocument.OpenAsync(@"\\?\" + Path.GetFullPath(spread)); } catch (PdfLoadException) { } // another name, another document
+                if (now is not null)
+                {
+                    if (await HasFields(now))
+                        foreach (int page in Enumerable.Range(0, whole.Length))
+                            if ((await Pages(now))[page] is not null && first[page] is null) lost.Add($"page {page + 1} without {at}");
+                    now.Release();
+                }
+                hold.Unlock(at, length);
+            }
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            string?[] after;
+            while (!(after = await Pages(mine)).SequenceEqual(whole) && after.Contains(null) && clock.ElapsedMilliseconds < 5000) await Task.Delay(100);
+            for (int page = 0; page < whole.Length; page++)
+                if (after[page] != whole[page]) wrong.Add($"page {page + 1} {(after[page] is null ? $"missing {clock.ElapsedMilliseconds} ms" : "other")} after {at}{(visited ? "" : ", not visited before")}{(slow ? ", slow" : "")}");
+            mine.Release();
+        }
+        (NativeDocument.OpenedAgainAfter, PdfDocument.SlowAttempt) = (againAfter, slowAttempt);
+        p.Check("fill: a bad spot costs no more than the pages it is on", lost.Count == 0 && failures > 0, $"{failures} failures; {string.Join(", ", lost)}");
+        p.Check("fill: and no page is ever shown without what was filled in, or half", wrong.Count == 0, string.Join(", ", wrong));
+
+        static async Task<bool> HasFields(PdfDocument doc)
+        {
+            try { return (await doc.GetFormFieldsAsync(0)).Count > 0; } catch (PdfLoadException) { return false; }
+        }
+
+        // What each page looks like, or null if it cannot be read.
+        static async Task<string?[]> Pages(PdfDocument doc, int from = 0)
+        {
+            var all = new string?[doc.PageCount];
+            for (int i = from; i < all.Length; i++)
+            {
+                try
+                {
+                    using var tile = await doc.RenderAsync(new TileRequest(i, 1, 0, 0, 792, 792), RenderPriority.Visible);
+                    all[i] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tile!.AsSpan()));
+                }
+                catch (PdfLoadException) { }
+            }
+            return all;
+        }
     }
 
     public static async Task FillForm(Checks p, string workDir)

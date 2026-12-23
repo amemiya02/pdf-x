@@ -3,7 +3,7 @@ using System.Text;
 
 namespace PdfX.Core.Probe;
 
-internal enum FormVariant { Plain, Xfa, Signed, Unsigned, Restricted }
+internal enum FormVariant { Plain, Xfa, Signed, Unsigned, Restricted, SharedByThree }
 
 internal static partial class Fixtures
 {
@@ -59,7 +59,10 @@ internal static partial class Fixtures
         Field(first, "350 400 450 460", $"{Choice} /Ff 2097152 /T (toppings) /Opt [(Cheese) (Olives) (Basil)] {Border}");
         Field(first, "100 360 300 380", $"{Text} /Ff 1 /T (fixed) /V (Set) {Border}");
         Field(first, "350 360 450 380", $"{Text} /T (total) {Border} /AA << /C << /S /JavaScript /JS (AFSimple_Calculate\\(\"SUM\", \"a\"\\);) >> >>");
-        Group($"{Text} /T (shared) /MaxLen 8", (first, "100 320 300 340", Border), (second, "100 100 300 120", Border));
+        // As in most forms, what it looks like is in the file too, and would go on being shown if nobody changed it.
+        string empty = $"{Border} /AP << /N {w.AddStream("/Type /XObject /Subtype /Form /BBox [0 0 200 20] /Resources << >>", "0.6 G 0.5 0.5 199 19 re S"u8.ToArray())} 0 R >>";
+        (int, string, string)[] shared = [(first, "100 320 300 340", empty), (second, "100 100 300 120", empty)];
+        Group($"{Text} /T (shared) /MaxLen 8", variant == FormVariant.SharedByThree ? [.. shared, (third, "100 100 300 120", empty)] : shared);
         Field(first, "350 320 450 340", $"/FT /Btn /Ff 65536 /T (send) {Border}");
         Field(first, "500 700 600 720", $"{Text} /T (hidden) /F 2");
         Field(second, "300 500 320 700", $"{Text} /T (upper) {Border}");
@@ -71,8 +74,11 @@ internal static partial class Fixtures
 
         string Annots(int page) => $"/Annots [{string.Join(' ', onPage[page].Select(n => $"{n} 0 R"))}]";
         AddPage(w, first, pages, $"<< /Font << /F1 {font} 0 R >> >>", Fixtures.Text(72, 740, "A blank form"), Annots(first));
-        AddPage(w, second, pages, $"<< /Font << /F1 {font} 0 R >> >>", Fixtures.Text(72, 740, "Second page"), $"/Rotate 90 {Annots(second)}");
-        AddPage(w, third, pages, $"<< /Font << /F1 {font} 0 R >> >>", Fixtures.Text(72, 740, "Third page"), $"/Tabs /R {Annots(third)}");
+        // A font of its own, the widths of which are elsewhere in the file: without them PDFium sets the text differently.
+        int widths = w.Add($"[{string.Join(' ', Enumerable.Repeat(700, 95))}]");
+        int wide = w.Add($"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths {widths} 0 R >>");
+        AddPage(w, second, pages, $"<< /Font << /F1 {wide} 0 R >> >>", Fixtures.Text(72, 740, "Second page"), $"/Rotate 90 {Annots(second)}");
+        AddPage(w, third, pages, $"<< /Font << /F1 {(variant == FormVariant.SharedByThree ? wide : font)} 0 R >> >>", Fixtures.Text(72, 740, "Third page"), $"/Tabs /R {Annots(third)}");
         w.Set(pages, $"<< /Type /Pages /Kids [{first} 0 R {second} 0 R {third} 0 R] /Count 3 >>");
         w.Set(catalog, $"<< /Type /Catalog /Pages {pages} 0 R /AcroForm << /Fields [{string.Join(' ', fields.Select(n => $"{n} 0 R"))}] "
             + $"/DR << /Font << /F1 {font} 0 R /ZaDb {symbols} 0 R >> >> /DA (/F1 12 Tf 0 g) {(xfa != 0 ? $"/XFA {xfa} 0 R" : "")} >> >>");

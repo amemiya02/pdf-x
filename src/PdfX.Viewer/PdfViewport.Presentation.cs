@@ -102,6 +102,7 @@ public sealed partial class PdfViewport
 
     private void PresentPage(int page)
     {
+        _moves++;
         if (!IsReady) return; // the file may have been rewritten without any pages
         page = Math.Clamp(page, 0, _layout.Count - 1);
         if (_layout.RowFirst(page) == _layout.RowFirst(_presentPage)) return;

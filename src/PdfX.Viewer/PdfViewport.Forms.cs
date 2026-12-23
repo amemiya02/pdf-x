@@ -85,16 +85,24 @@ public sealed partial class PdfViewport
     {
         doc.FormChanged += OnFormChanged;
         _ = LoadSupportAsync(doc, _gen);
+    }
 
-        async Task LoadSupportAsync(PdfDocument doc, int gen)
+    private bool _supportOutOfReach;
+
+    private async Task LoadSupportAsync(PdfDocument doc, int gen)
+    {
+        FormSupport support;
+        try { support = await doc.GetFormSupportAsync(); }
+        catch (Exception ex)
         {
-            FormSupport support;
-            try { support = await doc.GetFormSupportAsync(); }
-            catch { return; }
-            if (_closed || gen != _gen) return;
-            _formSupport = support;
-            if (support != FormSupport.None) _canvas.Invalidate();
+            if (_closed || gen != _gen || !IsOutOfReach(ex)) return;
+            _supportOutOfReach = true;
+            AskAgainLater();
+            return;
         }
+        if (_closed || gen != _gen) return;
+        _formSupport = support;
+        if (support != FormSupport.None) _canvas.Invalidate();
     }
 
     private void DetachForm(PdfDocument doc)
@@ -103,6 +111,7 @@ public sealed partial class PdfViewport
         ClearLeaving();
         doc.FormChanged -= OnFormChanged;
         _formSupport = FormSupport.None;
+        _supportOutOfReach = false;
         _scriptsNoticed = false;
         _pressField = _lastField = null;
         _ahead = null;
@@ -120,7 +129,13 @@ public sealed partial class PdfViewport
     {
         IReadOnlyList<FormField> fields;
         try { fields = await doc.GetFormFieldsAsync(page); }
-        catch { return; }
+        catch (Exception ex)
+        {
+            if (_closed || gen != _gen || !IsOutOfReach(ex)) return;
+            info.FieldsRequested = false;
+            AskAgainLater(info);
+            return;
+        }
         if (_closed || gen != _gen) return;
         bool first = info.Fields is null && fields.Count > 0;
         info.Fields = fields;

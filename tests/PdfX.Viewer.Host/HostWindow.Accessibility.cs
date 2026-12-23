@@ -548,7 +548,7 @@ public sealed partial class HostWindow
             _viewport.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
         }, "Page 4 of 6");
         ((Microsoft.UI.Xaml.Controls.Grid)Content).Children.Remove(front);
-        await Expect("a selection dragged on", async () => { for (int i = 0; i < 5; i++) { _viewport.SelectAll(); await Task.Delay(10); } }, "selection");
+        await Expect("a selection dragged on", async () => { for (int i = 0; i < 5; i++) { _viewport.SelectAll(); await Task.Yield(); } }, "selection"); // well within the 100 ms that are told of at once
         _viewport.ClearSelection();
 
         var other = new Microsoft.UI.Xaml.Controls.Button { Content = "Other" };
@@ -807,7 +807,8 @@ public sealed partial class HostWindow
     }
 
     /// <summary>Pages of text lines, all of which look alike.</summary>
-    private string TextFile(string name, int pages, int lines)
+    /// <param name="linkTo">The first page then opens with a link to this one (from 1), and with a mention of the figure on it.</param>
+    private string TextFile(string name, int pages, int lines, int linkTo = 0)
     {
         string file = Path.Combine(_outDir, name);
         using var stream = File.Create(file);
@@ -820,9 +821,12 @@ public sealed partial class HostWindow
         for (int p = 0; p < pages; p++)
         {
             var c = new StringBuilder("BT /F1 10 Tf 13 TL 72 740 Td\n");
+            if (linkTo > 0 && p == 0) c.Append("(See the chapter on this, and Figure 1.) Tj T*\n");
+            if (linkTo > 0 && p == linkTo - 1) c.Append("(Figure 1. What the first page speaks of.) Tj T*\n");
             for (int l = 0; l < lines; l++) c.Append($"(Page {p + 1}, line {l + 1} of the text that is here to be read aloud by somebody.) Tj T*\n");
             c.Append("ET");
-            Add(4 + 2 * p, $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * p} 0 R >>");
+            Add(4 + 2 * p, $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {5 + 2 * p} 0 R " +
+                (linkTo > 0 && p == 0 ? $"/Annots [<< /Type /Annot /Subtype /Link /Rect [70 736 150 752] /Border [0 0 0] /Dest [{2 + 2 * linkTo} 0 R /XYZ 0 600 0] >>] >>" : ">>"));
             Add(5 + 2 * p, $"<< /Length {c.Length} >>\nstream\n{c}\nendstream");
         }
         long xref = stream.Position;

@@ -111,9 +111,12 @@ public sealed partial class HostWindow : Window
         }
     }
 
+    private int _steps;
+
     private async Task Step(string name, Func<Task> action)
     {
-        // --only <text>: just the steps with this in their name.
+        // --shard 2/4: every fourth step, beginning with the second. --only <text>: just the steps with this in their name.
+        if (Array.IndexOf(_args, "--shard") is >= 0 and var at && _args[at + 1].Split('/') is [var shard, var shards] && _steps++ % int.Parse(shards) != int.Parse(shard) - 1) return;
         if (Array.IndexOf(_args, "--only") is >= 0 and var i && i + 1 < _args.Length && !name.Contains(_args[i + 1], StringComparison.OrdinalIgnoreCase)) return;
         try
         {
@@ -213,7 +216,6 @@ public sealed partial class HostWindow : Window
             var spans = _viewport.GetSelection();
             Log($"SelectAll: HasSelection={_viewport.HasSelection} spans={spans.Count} chars={text.Length} rects(p0)={(spans.Count > 0 ? spans[0].Rects.Count : -1)}");
             Log("text head: " + text[..Math.Min(160, text.Length)].Replace('\n', '|'));
-            if (_args.Contains("--clipboard")) Log($"CopySelection={_viewport.CopySelection()}"); // replaces what the user has copied
             Capture("07-selectall");
             _viewport.ClearSelection();
             Log($"selectionChanged={_selectionChangedCount} selectionCompleted={_selectionCompletedCount} (expected 0)");
@@ -230,12 +232,13 @@ public sealed partial class HostWindow : Window
             }
             Log($"search '{pattern}': {hits.Count} hits");
             _viewport.SetSearchHits(hits, hits.Count > 1 ? 1 : 0);
-            if (hits.Count > 0) _viewport.GoTo(new PdfDestination(hits[0].PageIndex, null, hits[0].Rects.Count > 0 ? hits[0].Rects[0].Y : null), animate: false);
+            var rects = hits.Count > 0 ? (await doc.GetPageTextAsync(hits[0].PageIndex)).GetRangeRects(hits[0].CharIndex, hits[0].Length) : [];
+            if (hits.Count > 0) _viewport.GoTo(new PdfDestination(hits[0].PageIndex, null, rects.Count > 0 ? rects[0].Y : null), animate: false);
             await Settle(700);
             Capture("08-search");
-            if (hits.Count > 0 && hits[0].Rects.Count > 0)
+            if (rects.Count > 0)
             {
-                var r = hits[0].Rects[0];
+                var r = rects[0];
                 var vr = _viewport.PageToViewport(hits[0].PageIndex, r);
                 Log($"PageToViewport(hit0)={vr}");
                 if (vr is { } v)

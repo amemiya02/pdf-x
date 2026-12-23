@@ -103,7 +103,7 @@ public sealed partial class MainWindow
             if (manual && !_closed)
             {
                 App.Log(ex);
-                Notify(Strings.UpdateCheckFailed);
+                NotifyProblem(Strings.UpdateCheckFailed);
             }
         }
         finally
@@ -135,11 +135,7 @@ public sealed partial class MainWindow
         bool installable = update.Package is not null && UpdateInstaller.CanUpdateInPlace(appDirectory);
 
         var panel = new StackPanel { Spacing = 10, Width = 420 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = string.Format(Strings.UpdateCurrentFormat, CurrentVersion.ToString(3)),
-            Style = Resource.Style("CaptionText"),
-        });
+        panel.Children.Add(Hint(string.Format(Strings.UpdateCurrentFormat, CurrentVersion.ToString(3))));
 
         string notes = PlainNotes(update.Notes);
         if (notes.Length > 0)
@@ -149,17 +145,12 @@ public sealed partial class MainWindow
                 MaxHeight = 220,
                 Padding = new Thickness(0, 0, 14, 0),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new TextBlock { Text = notes, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 20, IsTextSelectionEnabled = true },
+                Content = new TextBlock { Text = notes, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
             });
         }
         if (!installable)
         {
-            panel.Children.Add(new TextBlock
-            {
-                Text = update.Package is null ? Strings.UpdateNoPackage : Strings.UpdateNotWritable,
-                TextWrapping = TextWrapping.Wrap,
-                Style = Resource.Style("CaptionText"),
-            });
+            panel.Children.Add(Hint(update.Package is null ? Strings.UpdateNoPackage : Strings.UpdateNotWritable));
         }
         panel.Children.Add(new HyperlinkButton
         {
@@ -258,8 +249,7 @@ public sealed partial class MainWindow
         if (failure is null) return; // cancelled
         App.Log(failure);
         _ = Task.Run(() => UpdateInstaller.CleanUp(appDirectory));
-        var body = new TextBlock { Text = Strings.UpdateFailedBody, TextWrapping = TextWrapping.Wrap, Width = 380 };
-        if (await ShowAsync(NewDialog(Strings.UpdateFailedTitle, body, Strings.OpenDownloadPage, Strings.Close)) == ContentDialogResult.Primary)
+        if (await ShowAsync(NewDialog(Strings.UpdateFailedTitle, Paragraph(Strings.UpdateFailedBody), Strings.OpenDownloadPage, Strings.Close)) == ContentDialogResult.Primary)
             await Windows.System.Launcher.LaunchUriAsync(update.PageUrl);
     }
 

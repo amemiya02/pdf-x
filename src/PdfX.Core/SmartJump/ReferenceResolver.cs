@@ -5,18 +5,18 @@ internal static class ReferenceResolver
     /// <summary>Lands the target line a little below the top of the viewport.</summary>
     private const float DestinationMargin = 12f;
 
-    public static async Task<IReadOnlyList<ReferenceTarget>> FindAsync(PdfDocument document, int pageIndex, CancellationToken ct)
+    public static async Task<(IReadOnlyList<ReferenceTarget> Found, bool IsAll)> FindAsync(PdfDocument document, int pageIndex, CancellationToken ct)
     {
         Task<PageText> textTask = document.GetPageTextAsync(pageIndex, ct);
         Task<IReadOnlyList<PageLink>> linksTask = document.GetLinksAsync(pageIndex, ct);
         PageText text = await textTask.ConfigureAwait(false);
         IReadOnlyList<PageLink> links = await linksTask.ConfigureAwait(false);
         if (text.IsEmpty)
-            return [];
+            return ([], true);
 
         List<Mention> mentions = await Task.Run(() => ReferencePatterns.FindMentions(text.Text), ct).ConfigureAwait(false);
         if (mentions.Count == 0)
-            return [];
+            return ([], true);
 
         ReferenceIndex index = await document.GetReferenceIndexAsync().WaitAsync(ct).ConfigureAwait(false);
 
@@ -39,7 +39,7 @@ internal static class ReferenceResolver
                 results.Add(new ReferenceTarget(mention.Label, mention.Kind, source, destination, site.Bounds, confidence));
             }
         }
-        return results;
+        return (results, index.IncompleteSince is null);
     }
 
     private static (DefinitionSite Site, float Confidence)? Resolve(ReferenceIndex index, Mention mention, int sourcePage)
@@ -53,10 +53,11 @@ internal static class ReferenceResolver
         if (sites.Any(s => s.Strong && OnOwnLine(s)))
             return null;
         var candidates = sites.Where(s => !OnOwnLine(s)).ToList();
+        // With pages missing, a weak one may only be left because the caption is on one of them.
+        if (index.IncompleteSince is not null || candidates.Any(s => s.Strong))
+            candidates.RemoveAll(s => !s.Strong);
         if (candidates.Count == 0)
             return null;
-        if (candidates.Any(s => s.Strong))
-            candidates.RemoveAll(s => !s.Strong);
 
         DefinitionSite best = mention.Kind == ReferenceKind.Citation
             // Bibliographies sit at the end; an earlier "[3]" line is more likely a quoted list.

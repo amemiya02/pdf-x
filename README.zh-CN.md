@@ -23,8 +23,8 @@
 
 <br>
 
-原生 Windows 应用：WinUI 3、Win2D 与 PDFium，以 .NET Native AOT 编译。一条放标签页的标题栏、
-一个边栏和文档本身，没有工具栏，也没有状态栏。
+原生 Windows 应用：WinUI 3、Win2D 与 PDFium，以 .NET Native AOT 编译。一条标题栏放标签页、页码和缩放，
+一个边栏，其余都是文档。没有工具栏，也没有状态栏。
 
 ## 功能
 
@@ -32,7 +32,7 @@
   目标位置就会出现在浮动卡片里。
 - **键盘优先。** 命令面板（`Ctrl+K`）、可选的 Vim 键位和链接提示，同时不影响鼠标和触控板操作。
 - **为阅读而做。** 单页或双页并排（可像书一样让封面单独一页）、分屏、阅读标尺、暖纸与夜间纸张。
-- **高亮不会丢。** 可以添加批注、导出为 Markdown，或另存一份带高亮的 PDF。文件内容变化后，
+- **高亮不会丢。** 可以添加批注、撤销、导出为 Markdown，或另存一份带高亮的 PDF。文件内容变化后，
   会按原文重新找到高亮的位置。
 - **从上次停下的地方继续。** 下次启动时恢复标签页、阅读位置和缩放。
 - **对 LaTeX 友好。** 重新编译后文档原地刷新，并支持双向 SyncTeX。
@@ -71,6 +71,7 @@ pdf-x.exe paper.pdf --page 12
 | `Ctrl+G` | 跳转到页码 |
 | `Ctrl+B` | 边栏 |
 | `Ctrl+H` | 高亮选中文字 |
+| `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做对高亮的修改 |
 | `Ctrl+P` | 打印 |
 | `Ctrl+S` | 保存副本 |
 | `Tab` / `Shift+Tab` | 下一个 / 上一个表单域 |
@@ -93,6 +94,8 @@ pdf-x.exe paper.pdf --page 12
 ```powershell
 dotnet publish src/PdfX/PdfX.csproj -c Release -r win-x64 -o artifacts/pdf-x-win-x64
 ```
+
+[项目结构与检查方法（英文）](docs/architecture.md)。
 
 ## 许可证
 

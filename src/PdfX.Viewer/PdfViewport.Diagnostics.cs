@@ -7,6 +7,9 @@ namespace PdfX.Viewer;
 
 public sealed partial class PdfViewport
 {
+    /// <summary>How many hits have been drawn on a page.</summary>
+    internal int DiagnosticsHitsDrawn(int page) => _hitRects.TryGetValue(page, out var places) ? places.Count(p => p.Count > 0) : 0;
+
     /// <summary>One-line raster/cache state for tests and logging.</summary>
     internal string DiagnosticsSummary()
     {

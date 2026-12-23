@@ -36,8 +36,7 @@ public sealed partial class MainWindow
         JobHint.Visibility = Visibility.Collapsed;
         try
         {
-            var body = new TextBlock { Text = Strings.CloseLaterBody, TextWrapping = TextWrapping.Wrap, Width = 360 };
-            bool close = await ShowAsync(NewDialog(Strings.CloseLaterTitle, body, Strings.CloseLater, Strings.KeepOpen)) == ContentDialogResult.Primary;
+            bool close = await ShowAsync(NewDialog(Strings.CloseLaterTitle, Paragraph(Strings.CloseLaterBody), Strings.CloseLater, Strings.KeepOpen)) == ContentDialogResult.Primary;
             if (!close) CancelClose();
             else if (_job is not null || _jobSucceeded) CloseWhenIdle(); // after a failure the message is worth staying for
         }
@@ -109,7 +108,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             App.Log(ex);
-            Notify(failure);
+            NotifyProblem(failure);
             return false;
         }
         finally
@@ -145,7 +144,7 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             App.Log(ex);
-            Notify(Strings.PrintFailed);
+            NotifyProblem(Strings.PrintFailed);
             return;
         }
         if (printers.Length == 0) { Notify(Strings.NoPrinters); return; }
@@ -166,7 +165,7 @@ public sealed partial class MainWindow
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
         };
         var sides = NewChoice([Strings.TwoSidedOff, Strings.TwoSidedLong, Strings.TwoSidedShort], 0);
-        var size = PrintSizeBox();
+        var size = NewChoice([Strings.PrintScaleShrink, Strings.PrintScaleFit, Strings.PrintScaleActual], (int)Services.Settings.Current.PrintSize);
         var problem = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Style = Resource.Style("ProblemText"),
@@ -263,6 +262,8 @@ public sealed partial class MainWindow
 
         if (await ShowAsync(dialog) != ContentDialogResult.Primary || device is not { } chosenDevice || pages is not { Count: > 0 }) return;
         _lastPrinter = chosenDevice.Name;
+        var printSize = (PrintSize)Math.Max(0, size.SelectedIndex); // for the next time, too
+        if (Services.Settings.Current.PrintSize != printSize) Services.Settings.Update(s => s.PrintSize = printSize);
 
         string? file = null;
         if (chosenDevice.AsksForFile)
@@ -273,7 +274,7 @@ public sealed partial class MainWindow
 
         int copyCount = double.IsNaN(copies.Value) ? 1 : (int)copies.Value;
         var duplex = (DuplexMode)(Math.Max(0, sides.SelectedIndex) + 1);
-        var scaling = (PrintScaling)Math.Max(0, size.SelectedIndex);
+        var scaling = (PrintScaling)(int)printSize;
         bool everything = all.IsChecked == true;
         bool sent = await RunJobAsync(string.Format(Strings.PrintingFormat, 1, pages.Count), Strings.PrintFailed, ct => FromCurrentFileAsync(tab, async () =>
         {
@@ -307,9 +308,9 @@ public sealed partial class MainWindow
                 document.Release();
             }
         }, ct), Strings.PrintCancelled);
-        if (sent) Notify(file is null
-            ? string.Format(Strings.PrintedFormat, tab.Title, chosenDevice.Name)
-            : string.Format(Strings.SavedFormat, Path.GetFileName(file)));
+        if (!sent) return;
+        if (file is null) Notify(string.Format(Strings.PrintedFormat, tab.Title, chosenDevice.Name));
+        else NotifySaved(file);
     }
 
     /// <summary>Printer drivers show Win32 dialogs with their own message loop, which must not run inside a XAML handler.</summary>
@@ -325,9 +326,6 @@ public sealed partial class MainWindow
         thread.Start();
         return done.Task;
     }
-
-    private static ComboBox PrintSizeBox() =>
-        NewChoice([Strings.PrintScaleShrink, Strings.PrintScaleFit, Strings.PrintScaleActual], (int)Services.Settings.Current.PrintSize);
 
     // ───────────────────────── saving a copy ─────────────────────────
 
@@ -353,8 +351,11 @@ public sealed partial class MainWindow
         string name = Path.GetFileName(target);
         bool saved = await RunJobAsync(Strings.SavingCopy, string.Format(Strings.SaveFailedFormat, name), ct =>
             FromCurrentFileAsync(tab, () => tab.Document.SaveCopyAsync(target, withHighlights ? Annotations(tab) : [], ct), ct));
-        if (saved) Notify(string.Format(Strings.SavedFormat, name));
+        if (saved) NotifySaved(target);
     }
+
+    private void NotifySaved(string path) =>
+        Notify(string.Format(Strings.SavedFormat, Path.GetFileName(path)), Strings.ShowInFolder, () => RevealInExplorer(path));
 
     /// <summary>The highlights that have a place in the document, as PDF annotations.</summary>
     private static List<HighlightAnnotation> Annotations(DocumentTab tab)

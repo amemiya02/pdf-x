@@ -1,8 +1,11 @@
+using System.Text.Json.Serialization;
+using PdfX.Workspace.Serialization;
 using PdfX.Workspace.Storage;
 
 namespace PdfX.Workspace.Session;
 
 /// <summary>How a view's zoom is determined.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<ZoomMode>))]
 public enum ZoomMode
 {
     /// <summary>Explicit zoom factor (<c>Zoom</c>).</summary>
@@ -14,6 +17,7 @@ public enum ZoomMode
 }
 
 /// <summary>Orientation of a split tab.</summary>
+[JsonConverter(typeof(ForgivingEnumConverter<SplitOrientation>))]
 public enum SplitOrientation
 {
     /// <summary>Views side by side (vertical divider).</summary>

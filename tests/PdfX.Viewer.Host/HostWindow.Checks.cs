@@ -86,7 +86,194 @@ public sealed partial class HostWindow
         await Step("forms: two views", () => WithFormAsync(path, "blank-form.pdf", CheckFormTwoViewsAsync));
         await Step("forms: not to be filled in", () => CheckFormNoticesAsync(path));
         await Step("long document", () => CheckLongAsync(path));
+        await Step("links before references", CheckLinksFirstAsync);
+        await Step("selection out of view", () => CheckSelectionOutOfViewAsync(path));
+        await Step("hits", () => CheckHitsAsync(path));
+        await Step("late moves", CheckLateMovesAsync);
+        await Step("file out of reach", () => CheckOutOfReachAsync(path));
         Check(_lost == 0, $"the view always arrived where it was sent ({_lost} times not)");
+    }
+
+    /// <summary>What "Figure 1" refers to takes reading the whole document; where a link leads does not.</summary>
+    private async Task CheckLinksFirstAsync()
+    {
+        await ShowAsync(TextFile("linked.pdf", 2500, 45, linkTo: 2000));
+        await ResetAsync(1);
+        var sw = Stopwatch.StartNew();
+        while (!_viewport.BeginLinkHints(LinkHintAction.Navigate) && sw.ElapsedMilliseconds < 20_000) await Task.Delay(20);
+        long there = sw.ElapsedMilliseconds;
+        Check(_viewport.IsShowingLinkHints && _viewport.ReferencesOn(0) is not { Count: > 0 }, $"the links of a page can be followed ({there} ms) before its references are known");
+        while (_viewport.ReferencesOn(0) is not { Count: > 0 } && sw.ElapsedMilliseconds < 20_000) await Task.Delay(20);
+        Check(_viewport.ReferencesOn(0) is [{ Destination.PageIndex: 1999 }], $"which come later ({sw.ElapsedMilliseconds} ms)");
+        _viewport.FeedLinkHintKey('a');
+        await Task.Delay(100);
+        await RestAsync();
+        var at = _viewport.GetAnchor();
+        Check(at.PageIndex == 1999 && Near(at.Y, 192, 20), $"and lead to their place: page {at.PageIndex + 1} at {at.Y:0}");
+    }
+
+    private async Task CheckSelectionOutOfViewAsync(string path)
+    {
+        await ShowAsync(BlankFile("before.pdf", 1));
+        await ShowAsync(path);
+        await ResetAsync(2);
+        _viewport.SelectAll();
+        var spans = await _viewport.ReadSelectionAsync();
+        Check(spans.Count == _viewport.PageCount && spans.All(s => s.Span.Text.Length > 0 && s.Span.Rects.Count > 0 && s.PageText.Contains(s.Span.Text)), $"everything selected has a place on its page: {string.Join(", ", spans.Select(s => s.Span.Rects.Count))} lines");
+        Check(await _viewport.ReadSelectedTextAsync() == string.Join('\n', spans.Select(s => s.Span.Text)), "and its text can be read without");
+        _viewport.ClearSelection();
+        Check((await _viewport.ReadSelectionAsync()).Count == 0 && await _viewport.ReadSelectedTextAsync() == "", "and nothing selected has none");
+    }
+
+    private async Task CheckHitsAsync(string path)
+    {
+        await ShowAsync(BlankFile("before.pdf", 1));
+        var doc = await PdfDocument.OpenAsync(path);
+        _viewport.Document = doc;
+        await ResetAsync(1);
+        var hits = new List<SearchHit>();
+        await foreach (var h in doc.SearchAsync(new SearchQuery("accuracy"))) hits.Add(h);
+        var last = hits[^1];
+        var place = (await doc.GetPageTextAsync(last.PageIndex)).GetRangeRects(last.CharIndex, last.Length)[0];
+        _viewport.SetSearchHits(hits, hits.Count - 1);
+        _viewport.GoToText(last.PageIndex, last.CharIndex, last.Length);
+        await RestAsync();
+        await Settle(300);
+        Check(_viewport.PageToViewport(last.PageIndex, place) is { } at && at.Y > 0 && at.Bottom < ViewHeight, "a hit is brought into view");
+        Check(_viewport.DiagnosticsHitsDrawn(last.PageIndex) == hits.Count(h => h.PageIndex == last.PageIndex), $"and those on its page are drawn: {_viewport.DiagnosticsHitsDrawn(last.PageIndex)}");
+        _viewport.SetSearchHits([], -1);
+        doc.Release();
+    }
+
+    /// <summary>A place on another page takes a moment to look up. Whatever else moves the view meanwhile is what counts.</summary>
+    private async Task CheckLateMovesAsync()
+    {
+        string path = TextFile("late.pdf", 60, 45, linkTo: 50);
+        var moves = new (string Name, Action Move)[]
+        {
+            ("another page", () => _viewport.GoToPage(3)),
+            ("going back", () => _viewport.ReturnTo(new ViewAnchor(3, 0, 0, 1, ZoomMode.Custom))),
+            ("a restored view", () => _viewport.RestoreAnchor(new ViewAnchor(3, 0, 0, 1, ZoomMode.Custom))),
+            ("the beginning", _viewport.ScrollToStart),
+            ("scrolling", () => _viewport.ScrollByLines(3)),
+            ("dragging the page", () => { _viewport.BeginPan(new(200, 200)); _viewport.PanTo(new(200, 190)); _viewport.PanTo(new(200, 150)); _viewport.EndPan(); }),
+        };
+        foreach (var (name, move) in moves)
+        {
+            await ShowAsync(BlankFile("before.pdf", 1));
+            await ShowAsync(path); // nothing of it has been read
+            await ResetAsync(1, page: 1);
+            _viewport.GoToText(40, 10, 5);
+            Check(_viewport.CurrentPage < 5, $"{name}: the page gone to has yet to be read");
+            move();
+            await _viewport.Document!.GetPageTextAsync(40);
+            await RestAsync();
+            Check(_viewport.CurrentPage < 5, $"{name} afterwards is what counts, not a search hit: page {_viewport.CurrentPage + 1}");
+            _viewport.GoTo((await _viewport.Document!.GetLinksAsync(0))[0].Target!.Value); // to page 50
+            move();
+            await _viewport.Document!.GetPageTextAsync(49);
+            await RestAsync();
+            Check(_viewport.CurrentPage < 5, $"nor an entry of the contents: page {_viewport.CurrentPage + 1}");
+        }
+        _viewport.GoTo(new PageTarget(500));
+        await Task.Delay(100);
+        await RestAsync();
+        Check(_viewport.CurrentPage == 59, $"an entry beyond the end leads to the last page: {_viewport.CurrentPage + 1}");
+    }
+
+    /// <summary>A drive that is gone for a moment: what could not be read meanwhile comes by itself once it is there again.</summary>
+    private async Task CheckOutOfReachAsync(string fixture)
+    {
+        string path = TextFile("out-of-reach.pdf", 60, 45, linkTo: 50);
+        await ShowAsync(BlankFile("before.pdf", 1));
+        await ResetAsync(1);
+        var doc = await PdfDocument.OpenAsync(path);
+        var title = new PdfRect(72, 50, 250, 60);
+        using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            hold.Lock(0, hold.Length);
+            _viewport.Document = doc;
+            await Settle(500);
+            _viewport.SelectAll();
+            Check(_viewport.GetSelection().Count == 0 && InkOnScreen(title) == 0, $"there is nothing of the page yet: {_viewport.DiagnosticsSummary()}");
+            bool refused = false;
+            try { await _viewport.ReadSelectedTextAsync(); } catch (PdfLoadException) { refused = true; }
+            Check(refused, "and copying it is an error, not half of the text");
+            await AsReaderAsync((_, text, _) => { text.GetDocumentRange().GetText(100); UiaReader.List(text.GetVisibleRanges()); });
+            await Task.Delay(2500); // it has been asked for again meanwhile, in vain
+            hold.Unlock(0, hold.Length);
+        }
+        var sw = Stopwatch.StartNew();
+        bool Complete() => _viewport.GetSelection().Count > 0 && InkOnScreen(title) > 50 && _viewport.BeginLinkHints(LinkHintAction.Navigate);
+        while (!Complete() && sw.ElapsedMilliseconds < 15_000) await Task.Delay(100);
+        Check(_viewport.GetSelection().Count > 0, $"its text is there again after {sw.ElapsedMilliseconds} ms");
+        Check(InkOnScreen(title) > 50, "and its picture");
+        Check(_viewport.IsShowingLinkHints, "and its links");
+        _viewport.CancelLinkHints();
+        await AsReaderAsync((_, text, _) => Check(text.GetDocumentRange().GetText(100)!.Contains("See the chapter"), "and a screen reader can read it"));
+        _viewport.ClearSelection();
+        doc.Release();
+
+        // Only the page that a figure is on cannot be read: a link to it that is not found now is found later.
+        path = TextFile("figure-out-of-reach.pdf", 60, 45, linkTo: 50);
+        long spot = File.ReadAllBytes(path).AsSpan().IndexOf("(Page 50, line 22 "u8);
+        doc = await PdfDocument.OpenAsync(path);
+        using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            hold.Lock(spot, 40);
+            _viewport.Document = doc;
+            await UntilAsync(() => _viewport.ReferencesOn(0) is not null, 5000);
+            Check(_viewport.ReferencesOn(0) is { Count: 0 }, "a figure on a page out of reach is not found");
+            hold.Unlock(spot, 40);
+        }
+        sw.Restart();
+        Check(await UntilAsync(() => _viewport.ReferencesOn(0) is { Count: 1 }, 20_000), $"but it is once the page is there ({sw.ElapsedMilliseconds} ms)");
+        doc.Release();
+
+        string form = Path.Combine(_outDir, "form-out-of-reach.pdf");
+        File.Copy(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(fixture))!, "blank-form.pdf"), form, overwrite: true);
+        doc = await PdfDocument.OpenAsync(form);
+        using (var hold = new FileStream(form, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            hold.Lock(0, hold.Length);
+            _viewport.Document = doc;
+            await Settle(500);
+            hold.Unlock(0, hold.Length);
+        }
+        sw.Restart();
+        bool hit = false;
+        while (!hit && sw.ElapsedMilliseconds < 15_000) { await Task.Delay(100); hit = await ClickAsync("name"); }
+        Check(hit, $"a form can be filled in as soon as it is there again ({sw.ElapsedMilliseconds} ms)");
+
+        // Gone while something is being typed.
+        var field = await FieldAsync("name");
+        using (var hold = new FileStream(form, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            hold.Lock(0, hold.Length);
+            try { await doc.GetPageTextAsync(2); } catch (PdfLoadException) { }
+            ((TextBox)_viewport.FormInput!).Text = "Zhang Wei";
+            Press(VirtualKey.Enter);
+            await _viewport.CommitFormEntryAsync();
+            Check(doc.HasUnsavedEntries, "what is typed while it is out of reach is not lost");
+            await Settle(500);
+            _viewport.ScrollByLines(1);
+            await RestAsync();
+            await Settle(300);
+            Check(InkOnScreen(field.Bounds) > 50, "and can still be seen, also after scrolling");
+            hold.Unlock(0, hold.Length);
+        }
+        sw.Restart();
+        string? value = null;
+        while (value is null && sw.ElapsedMilliseconds < 15_000)
+        {
+            await Task.Delay(100);
+            try { value = (await FieldAsync("name")).Value; } catch (PdfLoadException) { }
+        }
+        Check(value == "Zhang Wei", $"and is in the field afterwards ({value}, {sw.ElapsedMilliseconds} ms)");
+        Check(await UntilAsync(() => _viewport.FormInput is null && InkOnScreen(field.Bounds) > 50, 5000), "where it is drawn on the page");
+        _viewport.Document = null;
+        doc.Release();
+        await ShowAsync(fixture);
     }
 
     private int _lost;
@@ -202,26 +389,47 @@ public sealed partial class HostWindow
             Capture($"20-rotation-{rotation}");
         }
 
-        // Back and forth without waiting: nothing of the other rotation may appear, not even for a frame.
+        // Back and forth without waiting: no frame may mix two rotations. On a busy machine the first may still be all of the
+        // one before, which must not come back after that.
         var (p2, figure) = Boxes[0];
         await ResetAsync(0.6, p2);
         bool clean = true;
         int frames = 0;
         foreach (var rotation in new[] { PageRotation.Quarter, PageRotation.None, PageRotation.ThreeQuarter, PageRotation.Quarter, PageRotation.None })
         {
+            Rect sheetBefore = _viewport.PageToViewport(p2, Sheet(p2))!.Value, figureBefore = _viewport.PageToViewport(p2, figure)!.Value;
+            bool hasTurned = false;
             _viewport.Rotation = rotation;
             for (int i = 0; i < 4; i++)
             {
                 await Task.Delay(20);
                 var shot = Grab();
                 var r = _viewport.PageToViewport(p2, figure)!.Value;
+                bool isClean = true;
                 foreach (var (x, y) in new[] { (r.X - 4, r.Y - 4), (r.Right + 4, r.Y - 4), (r.X - 4, r.Bottom + 4), (r.Right + 4, r.Bottom + 4), (r.X + r.Width / 2, r.Y - 4), (r.Right + 4, r.Y + r.Height / 2) })
-                    clean &= shot.Grey(x, y) is < 0 or > 200;
+                    isClean &= shot.Grey(x, y) is < 0 or > 200;
+                if (isClean) hasTurned = true;
+                else if (!hasTurned) isClean = IsAllOf(shot, sheetBefore, figureBefore);
+                if (!isClean) WritePng(Path.Combine(_outDir, $"switching-{frames}.png"), shot.Bgra, shot.Width, shot.Height);
+                if (!isClean) Log($"frame {frames}, {i} after turning to {rotation}, expected the figure at {r}: {_viewport.DiagnosticsSummary()}");
+                clean &= isClean;
                 frames++;
             }
         }
         await Settle(200);
         Check(clean && BoxAt(Grab(), p2, figure, out _), $"switching quickly shows no tile of another rotation ({frames} frames)");
+
+        PdfRect Sheet(int page) => new(0, 0, _viewport.Document!.PageSizes[page].Width, _viewport.Document.PageSizes[page].Height);
+
+        // The paper ends where it did, and the figure is where it was.
+        static bool IsAllOf(Shot shot, Rect sheet, Rect figure)
+        {
+            double middle = figure.Y + figure.Height / 2;
+            return shot.Grey(sheet.X - 6, middle) is > 200 and < 245 && shot.Grey(sheet.X + 6, middle) > 245
+                && shot.Grey(sheet.Right + 6, middle) is > 200 and < 245 && shot.Grey(sheet.Right - 6, middle) > 245
+                && shot.Grey(figure.X + 3, figure.Y + 3) is > 100 and < 150 && shot.Grey(figure.Right - 3, figure.Bottom - 3) is > 100 and < 150
+                && shot.Grey(figure.X - 3, figure.Y - 3) > 245 && shot.Grey(figure.Right + 3, figure.Bottom + 3) > 245;
+        }
     }
 
     private async Task CheckRotationPlaceAsync()

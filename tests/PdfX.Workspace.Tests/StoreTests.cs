@@ -14,26 +14,52 @@ internal static class StoreTests
         {
             var s = new SettingsStore(T.TempDir()).Current;
             T.Eq(AppTheme.System, s.Theme);
-            T.True(s.VimKeys && s.SidebarOpen && s.RestoreSession && s.SmoothScrolling && s.HoverPreviews);
-            T.True(!s.NightPaperFollowsDarkTheme && !s.RulerEnabled);
+            T.True(s.VimKeys && s.SidebarOpen && s.RestoreSession && s.HoverPreviews);
+            T.True(!s.RulerEnabled);
+            T.Eq(PaperTone.Original, s.PageAppearance);
             T.Eq(240.0, s.SidebarWidth);
             T.Eq("code -g \"%f\":%l:%c", s.EditorCommand);
             T.Eq(DefaultZoomMode.FitWidth, s.DefaultZoom);
             T.Eq(PrintSize.ShrinkToFit, s.PrintSize);
-            T.True(s.ReloadChangedFiles);
         });
 
-        T.Add("settings: print size and reload round-trip; undefined print size repaired", async () =>
+        T.Add("settings: print size round-trips; undefined values and a passing sidebar panel are repaired", async () =>
         {
             string root = T.TempDir();
             var store = new SettingsStore(root, Fast);
-            store.Update(s => { s.PrintSize = PrintSize.ActualSize; s.ReloadChangedFiles = false; });
+            store.Update(s => { s.PrintSize = PrintSize.ActualSize; s.SidebarPanel = SidebarPanel.Search; });
             await store.FlushAsync();
             var r = new SettingsStore(root, Fast);
             T.Eq(PrintSize.ActualSize, r.Current.PrintSize);
-            T.True(!r.Current.ReloadChangedFiles);
+            T.Eq(SidebarPanel.Thumbnails, r.Current.SidebarPanel);
             r.Update(s => s.PrintSize = (PrintSize)9);
             T.Eq(PrintSize.ShrinkToFit, r.Current.PrintSize);
+        });
+
+        T.Add("settings: those of 0.1.3 are carried over, and what is gone since is left out", async () =>
+        {
+            foreach (var (paper, follows, expected) in new[]
+            {
+                ("Original", true, PaperTone.Automatic), ("Original", false, PaperTone.Original), ("Sepia", true, PaperTone.Sepia), ("Night", true, PaperTone.Night),
+            })
+            {
+                string root = T.TempDir();
+                File.WriteAllText(Path.Combine(root, "settings.json"), $$"""
+                    { "schemaVersion": 1, "theme": "Dark", "pageAppearance": "{{paper}}", "nightPaperFollowsDarkTheme": {{(follows ? "true" : "false")}},
+                      "smoothScrolling": false, "reloadChangedFiles": false, "defaultZoom": "FitPage", "vimKeys": false }
+                    """);
+                var store = new SettingsStore(root, Fast);
+                T.Eq(expected, store.Current.PageAppearance);
+                T.Eq(DefaultZoomMode.FitPage, store.Current.DefaultZoom);
+                T.True(store.Current.Theme == AppTheme.Dark && !store.Current.VimKeys);
+                store.Update(s => s.RulerEnabled = true);
+                await store.FlushAsync();
+                string written = File.ReadAllText(store.FilePath);
+                foreach (string gone in new[] { "nightPaper", "smoothScrolling", "reloadChangedFiles" }) T.True(!written.Contains(gone), gone);
+                T.Eq(expected, new SettingsStore(root).Current.PageAppearance);
+                store.Update(s => s.PageAppearance = PaperTone.Original);
+                T.Eq(PaperTone.Original, store.Current.PageAppearance, "chosen by hand later");
+            }
         });
 
         T.Add("session + recent: rotation round-trips, defaults to 0 and is normalised", async () =>
@@ -126,6 +152,42 @@ internal static class StoreTests
             T.Eq(AppTheme.System, store.Current.Theme);
             T.True(File.Exists(path + ".bak"));
             T.True(!File.Exists(path));
+        });
+
+        T.Add("settings: a value it does not know costs that setting, not all of them", async () =>
+        {
+            string root = T.TempDir();
+            string path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, """
+                { "schemaVersion": 1, "theme": "Neon", "pageSpread": 77, "language": ["English"], "pageAppearance": "sepia",
+                  "sidebarPanel": 1, "vimKeys": false, "editorCommand": "vim %f" }
+                """);
+            var store = new SettingsStore(root, Fast);
+            var s = store.Current;
+            T.Eq(AppTheme.System, s.Theme);
+            T.Eq(PageSpreadMode.Single, s.PageSpread);
+            T.Eq(AppLanguage.System, s.Language);
+            T.Eq(PaperTone.Sepia, s.PageAppearance);
+            T.Eq(SidebarPanel.Outline, s.SidebarPanel);
+            T.Eq(false, s.VimKeys);
+            T.Eq("vim %f", s.EditorCommand);
+            T.True(!File.Exists(path + ".bak"), "nothing was wrong with the file");
+            store.Update(x => x.Theme = AppTheme.Dark);
+            await store.FlushAsync();
+            T.Eq(AppTheme.Dark, new SettingsStore(root).Current.Theme);
+        });
+
+        T.Add("session: a value it does not know costs no tab", () =>
+        {
+            string root = T.TempDir();
+            File.WriteAllText(Path.Combine(root, "session.json"), """
+                { "schemaVersion": 1, "activeTabIndex": 1, "tabs": [
+                  { "filePath": "C:\\a.pdf", "pageIndex": 3, "zoomMode": "FitHeart" }, { "filePath": "C:\\b.pdf", "zoomMode": "FitPage" } ] }
+                """);
+            var r = new SessionStore(root, Fast).Load();
+            T.Eq(2, r.Tabs.Count);
+            T.Eq(3, r.Tabs[0].PageIndex);
+            T.Eq(ZoomMode.FitPage, r.Tabs[1].ZoomMode);
         });
 
         T.Add("settings: unknown enum value -> defaults; missing version = v1; version 0 -> defaults", () =>

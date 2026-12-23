@@ -242,7 +242,7 @@ public sealed partial class PdfViewport : UserControl
     public ZoomMode ZoomMode => _presenting ? ZoomMode.FitPage : _zoomMode;
 
     /// <summary>Glide when scrolling and zooming by key, button or wheel. Off, or with Windows animations off, the view jumps.</summary>
-    public bool SmoothScrolling { get; set; } = true;
+    internal bool SmoothScrolling { get; set; } = true;
 
     public double MinZoom
     {
@@ -458,6 +458,7 @@ public sealed partial class PdfViewport : UserControl
 
     private void Restore(ViewAnchor anchor)
     {
+        _moves++;
         StopAnimations();
         if (!IsReady || _needsInitialView)
         {
@@ -489,6 +490,7 @@ public sealed partial class PdfViewport : UserControl
         if (view.Rotation != _rotation && !pageTop) NavigateTo(page, view.X, view.Y, animate, null);
         else if (!IsReady)
         {
+            _moves++;
             _pendingAnchor = PendingView with { PageIndex = page, X = view.X, Y = view.Y };
             _pendingTarget = null;
             _needsInitialView = true;
@@ -505,6 +507,39 @@ public sealed partial class PdfViewport : UserControl
 
     public void GoTo(PdfDestination destination, bool animate = true)
         => NavigateTo(destination.PageIndex, destination.X, destination.Y, animate, null);
+
+    /// <summary>Follows an entry of the table of contents. Like a link, it first tells through <see cref="Navigating"/> where it leaves from.</summary>
+    public async void GoTo(PageTarget target)
+    {
+        int move = ++_moves;
+        if (await WhereAsync(target) is not { } destination || move != _moves) return;
+        Navigating?.Invoke(this, GetAnchor());
+        GoTo(destination);
+    }
+
+    /// <summary>Goes to something on a page, which ends up a little below the top of the view.</summary>
+    public void GoToPassage(int pageIndex, PdfRect passage, bool animate = true) =>
+        NavigateTo(pageIndex, null, MathF.Max(0, passage.Y - RoomAbove), animate, null);
+
+    /// <summary>The same for part of a page's text.</summary>
+    public async void GoToText(int pageIndex, int charIndex, int length, bool animate = true)
+    {
+        int move = ++_moves, gen = _gen;
+        if (_doc is not { } doc || pageIndex < 0 || pageIndex >= _layout.Count) return;
+        PdfRect? passage = null;
+        try
+        {
+            var text = await doc.GetPageTextAsync(pageIndex, RenderPriority.Urgent, cache: true, CancellationToken.None);
+            if (text.GetRangeRects(charIndex, length) is [var first, ..]) passage = first;
+        }
+        catch (PdfLoadException) { } // its page will have to do
+        catch (OperationCanceledException) { return; } // closed
+        if (_closed || gen != _gen || move != _moves) return;
+        if (passage is { } place) GoToPassage(pageIndex, place, animate); else GoToPage(pageIndex, animate);
+    }
+
+    /// <summary>Points left above what is gone to, to see what leads up to it.</summary>
+    private const float RoomAbove = 140;
 
     public void GoToPage(int pageIndex, bool animate = true) => NavigateTo(pageIndex, null, null, animate, null);
 
@@ -628,6 +663,7 @@ public sealed partial class PdfViewport : UserControl
         _rasterTimer.Stop();
         _hoverTimer.Stop();
         _settleTimer?.Stop();
+        _reachTimer?.Stop();
         _flashes.Clear();
         UnhookRendering();
         UnhookXamlRoot();
@@ -714,6 +750,7 @@ public sealed partial class PdfViewport : UserControl
         _recentScales.Clear();
         _highlightsByPage.Clear();
         _hitsByPage.Clear();
+        _hitRects.Clear();
         _activeHit = null;
         _rulerPage = -1;
         _presentPage = 0;
@@ -731,12 +768,13 @@ public sealed partial class PdfViewport : UserControl
         ForgetReaderDocument();
         CancelAllRequests();
         _failed.Clear();
+        _reachTimer?.Stop();
+        _reachAskedLast = 0;
         _pages.Clear();
         _pressPending = _selDragging = false;
         _pressLink = null;
         ReleaseCapture();
         ClearSelection();
-        _selText.Clear();
         _selAnchor = _selFocus = default;
         _flashes.Clear();
         EndHover();
@@ -1049,7 +1087,11 @@ public sealed partial class PdfViewport : UserControl
     {
         // Now and then the ScrollViewer announces a view that was asked for here like this too, so the jump
         // goes on, and the zoom counts as the user's only once it has arrived.
-        if (!_settling) StopAnimations();
+        if (!_settling)
+        {
+            _moves++;
+            StopAnimations();
+        }
         _userManipulating = true;
         _manipulationEnding = false;
     }
@@ -1059,6 +1101,7 @@ public sealed partial class PdfViewport : UserControl
     private void OnScrollViewerWheel(object sender, PointerRoutedEventArgs e)
     {
         UserInteracted?.Invoke(this, null);
+        _moves++;
         if (_presenting || ScrollsSideways(e.KeyModifiers)) return; // dealt with by OnCanvasWheel
         if (_zoomedByCanvas) { _zoomedByCanvas = false; return; }   // so is this, and it may not have taken effect yet
         EndSettling();
@@ -1073,6 +1116,7 @@ public sealed partial class PdfViewport : UserControl
 
     private void OnAnyPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        _moves++; // also on the scroll bar
         EndSettling();
         UserInteracted?.Invoke(this, null);
         StopScrollAnimation();
@@ -1104,6 +1148,7 @@ public sealed partial class PdfViewport : UserControl
 
     private void NavigateTo(int pageIndex, float? x, float? y, bool animate, PdfRect? focus)
     {
+        _moves++;
         if (_layout.Count == 0) return;
         int page = Math.Clamp(pageIndex, 0, _layout.Count - 1);
         if (!IsReady)
@@ -1195,6 +1240,7 @@ public sealed partial class PdfViewport : UserControl
 
     private void SmoothScrollTo(double x, double y, bool glide = true)
     {
+        _moves++;
         if (!IsReady || _presenting) return;
         if (_zoomAnim) FinishGlide(); // the offset is one at the zoom that ends at
         double z = Rest.Zoom;
@@ -1329,6 +1375,7 @@ public sealed partial class PdfViewport : UserControl
         if ((_autoScrollX != 0 || _autoScrollY != 0) && _selDragging)
         {
             active = true;
+            _moves++;
             var (x, y) = WithinLayout(_sv.HorizontalOffset + _autoScrollX * dt, _sv.VerticalOffset + _autoScrollY * dt, ViewZoom);
             _sv.ChangeView(x, y, null, true);
         }

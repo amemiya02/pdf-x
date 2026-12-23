@@ -22,7 +22,9 @@ internal sealed partial class AppearancePainter : IDisposable
 
     public PageAppearance Appearance { get; set; }
 
-    public Color Paper => Appearance switch
+    public Color Paper => PaperOf(Appearance);
+
+    public static Color PaperOf(PageAppearance appearance) => appearance switch
     {
         PageAppearance.Sepia => SepiaPaper,
         PageAppearance.Night => NightPaper,
@@ -55,6 +57,26 @@ internal sealed partial class AppearancePainter : IDisposable
         }
     }
 
+    private const float wr = 0.2126f, wg = 0.7152f, wb = 0.0722f; // luminance
+
+    /// <summary>The same as <see cref="Draw"/> for a picture in memory (BGRA), such as a thumbnail.</summary>
+    public static void Tint(Span<byte> pixels, PageAppearance appearance)
+    {
+        if (appearance == PageAppearance.Original) return;
+        bool night = appearance == PageAppearance.Night;
+        var (paper, ink) = night ? (NightInk, NightPaper) : (SepiaPaper, SepiaInk); // what 1 and 0 become
+        for (int i = 0; i + 3 < pixels.Length; i += 4)
+        {
+            float b = pixels[i], g = pixels[i + 1], r = pixels[i + 2];
+            float lift = night ? 255 - 2 * (wr * r + wg * g + wb * b) : 0;
+            pixels[i] = Map(b + lift, ink.B, paper.B);
+            pixels[i + 1] = Map(g + lift, ink.G, paper.G);
+            pixels[i + 2] = Map(r + lift, ink.R, paper.R);
+        }
+
+        static byte Map(float value, byte from, byte to) => (byte)(from + (to - from) * Math.Clamp(value, 0, 255) / 255 + 0.5f);
+    }
+
     /// <summary>white → paper, black → ink, per channel (a multiply-like warm tint).</summary>
     private static ColorMatrixEffect CreateSepia()
     {
@@ -72,14 +94,13 @@ internal sealed partial class AppearancePainter : IDisposable
     }
 
     /// <summary>
-    /// Smart invert (02-winui-design §GPU 智能反色): u = c + (1 − 2Y)·[1,1,1] with Y = w·c, i.e. in Win2D's
+    /// Smart invert: u = c + (1 − 2Y)·[1,1,1] with Y = w·c, i.e. in Win2D's
     /// row-vector form M[i,j] = δij − 2·w[i] (row = input channel), offset 1. Luminance becomes 1 − Y
     /// while channel differences (hue) are preserved. The clamped result is then mapped linearly so that
     /// neutral 0 → paper and 1 → ink.
     /// </summary>
     private void CreateNight()
     {
-        const float wr = 0.2126f, wg = 0.7152f, wb = 0.0722f;
         _invert = new ColorMatrixEffect
         {
             ClampOutput = true,

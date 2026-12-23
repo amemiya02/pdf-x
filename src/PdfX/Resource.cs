@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace PdfX;
 
@@ -13,7 +14,9 @@ internal static class Resource
     [DynamicWindowsRuntimeCast(typeof(Style))]
     public static Style Style(string key) => (Style)Application.Current.Resources[key];
 
-    [DynamicWindowsRuntimeCast(typeof(Brush))]
-    [DynamicWindowsRuntimeCast(typeof(SolidColorBrush))]
-    public static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
+    /// <summary>The app's icon, decoded for the size in DIPs it is shown at (sharp up to 300 %).</summary>
+    public static ImageSource AppIcon(int size) => new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.png")))
+    {
+        DecodePixelWidth = size * 3, DecodePixelType = DecodePixelType.Physical,
+    };
 }

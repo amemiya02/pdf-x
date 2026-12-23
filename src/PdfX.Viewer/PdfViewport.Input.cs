@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using PdfX.Core;
 using PdfX.Viewer.Accessibility;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.System;
 using Windows.UI.Core;
@@ -21,6 +20,8 @@ public sealed partial class PdfViewport
     {
         public PageText? Text;
         public bool TextRequested;
+        /// <summary>Something of the page could not be read. Nothing more is asked for until <see cref="AskAgainLater"/> says so.</summary>
+        public bool IsOutOfReach;
         public IReadOnlyList<PageLink>? Links;
         public IReadOnlyList<ReferenceTarget>? Refs;
         public bool LinksRequested;
@@ -41,6 +42,7 @@ public sealed partial class PdfViewport
     private void EnsurePageInfo(int page)
     {
         var info = GetInfo(page);
+        if (info.IsOutOfReach) return;
         EnsureText(page, info);
         EnsureFields(page, info);
         if (!info.LinksRequested && _doc != null)
@@ -57,29 +59,38 @@ public sealed partial class PdfViewport
         _ = LoadTextAsync(_doc, page, info, _gen);
     }
 
-    /// <summary>Runs <paramref name="then"/> on the UI thread once the page's text is available.</summary>
+    /// <summary>Runs <paramref name="then"/> on the UI thread once the page's text is available; without any if it cannot be read.</summary>
     private void WithText(int page, Action<PageText> then)
     {
         if (_doc == null || page < 0 || page >= _layout.Count) return;
         var info = GetInfo(page);
-        if (info.Text != null) { then(info.Text); return; }
+        if (info.Text != null || info.IsOutOfReach && !info.TextRequested) { then(info.Text ?? new PageText(page, "", [], [])); return; }
         (info.TextWaiters ??= []).Add(then);
         EnsureText(page, info);
     }
 
     private async Task LoadTextAsync(PdfDocument doc, int page, PageInfo info, int gen)
     {
-        PageText? text = null;
+        var text = new PageText(page, "", [], []);
+        bool outOfReach = false;
         try { text = await doc.GetPageTextAsync(page).ConfigureAwait(false); }
-        catch { }
+        catch (Exception ex) { outOfReach = IsOutOfReach(ex); }
         _dq.TryEnqueue(() =>
         {
             if (_closed || gen != _gen) return;
-            info.Text = text ?? new PageText(page, "", [], []);
-            if (IsPageInSelection(page)) { _selText[page] = info.Text.Text; _selRectCache.Remove(page); InvalidatePage(page); }
-            if (_rulerEnabled && _rulerPage == page && _rulerLine < 0 && _rulerWaitingText) ApplyRulerText(page, info.Text);
             var waiters = info.TextWaiters;
             info.TextWaiters = null;
+            if (outOfReach)
+            {
+                info.TextRequested = false;
+                AskAgainLater(info);
+                if (waiters != null) foreach (var w in waiters) w(text);
+                return;
+            }
+            info.Text = text;
+            if (IsPageInSelection(page)) { _selRectCache.Remove(page); InvalidatePage(page); }
+            else if (_hitsByPage.ContainsKey(page)) InvalidatePage(page);
+            if (_rulerEnabled && _rulerPage == page && _rulerLine < 0 && _rulerWaitingText) ApplyRulerText(page, info.Text);
             if (waiters != null) foreach (var w in waiters) w(info.Text);
         });
     }
@@ -87,15 +98,28 @@ public sealed partial class PdfViewport
     private async Task LoadLinksAsync(PdfDocument doc, int page, PageInfo info, int gen)
     {
         IReadOnlyList<PageLink> links = Array.Empty<PageLink>();
+        bool outOfReach = false;
+        try { links = await doc.GetLinksAsync(page).ConfigureAwait(false); }
+        catch (Exception ex) { outOfReach = IsOutOfReach(ex); }
+        if (!outOfReach) _dq.TryEnqueue(() => { if (!_closed && gen == _gen) info.Links = links; });
+
+        // The first of these waits until the whole document has been looked through for what they refer to.
         IReadOnlyList<ReferenceTarget> refs = Array.Empty<ReferenceTarget>();
-        try { links = await doc.GetLinksAsync(page).ConfigureAwait(false) ?? Array.Empty<PageLink>(); } catch { links = Array.Empty<PageLink>(); }
-        try { refs = await doc.FindReferencesAsync(page).ConfigureAwait(false) ?? Array.Empty<ReferenceTarget>(); } catch { refs = Array.Empty<ReferenceTarget>(); }
+        bool isAll = true;
+        try { (refs, isAll) = await doc.FindReferencesSoFarAsync(page).ConfigureAwait(false); }
+        catch (Exception ex) { outOfReach |= IsOutOfReach(ex); }
         _dq.TryEnqueue(() =>
         {
             if (_closed || gen != _gen) return;
-            info.Links = links;
-            info.Refs = refs;
-            if (refs.Count > 0) TellReaderOfReferences(page);
+            if (!outOfReach)
+            {
+                bool isMore = refs.Count > (info.Refs?.Count ?? 0);
+                info.Refs = refs;
+                if (isMore) TellReaderOfReferences(page);
+                if (isAll) return;
+            }
+            info.LinksRequested = false;
+            AskAgainLater(info);
         });
     }
 
@@ -164,7 +188,6 @@ public sealed partial class PdfViewport
 
     private TextPos _selAnchor, _selFocus;
     private bool _hasSel;
-    private readonly Dictionary<int, string> _selText = [];
     private readonly Dictionary<int, IReadOnlyList<PdfRect>> _selRectCache = [];
     private bool _selDragging;
     private bool _selGestureChanged;
@@ -198,23 +221,14 @@ public sealed partial class PdfViewport
         return page >= s.Page && page <= e.Page;
     }
 
-    private int PageTextLength(int page)
-    {
-        if (_pages.TryGetValue(page, out var info) && info.Text != null) return info.Text.Text.Length;
-        if (_selText.TryGetValue(page, out var s)) return s.Length;
-        return -1;
-    }
-
-    /// <summary>Selected [start, start+len) on a page; false if the page is outside the selection.</summary>
+    /// <summary>Selected [start, start+len) on a page; false if there is nothing selected on it.</summary>
     private bool SelectionRangeOnPage(int page, int textLength, out int start, out int length)
     {
         start = length = 0;
-        if (!HasSelection) return false;
+        if (!IsPageInSelection(page)) return false;
         var (s, e) = OrderedSelection();
-        if (page < s.Page || page > e.Page) return false;
-        int a = page == s.Page ? Math.Clamp(s.Index, 0, textLength) : 0;
-        int b = page == e.Page ? Math.Clamp(e.Index, 0, textLength) : textLength;
-        start = a; length = Math.Max(0, b - a);
+        (start, int end) = RangeOn(page, textLength, s, e);
+        length = end - start;
         return length > 0;
     }
 
@@ -229,135 +243,80 @@ public sealed partial class PdfViewport
         {
             var (s, e) = OrderedSelection();
             InvalidatePages(s.Page, e.Page);
-            EnsureSelectionTexts();
         }
         if (fromGesture) _selGestureChanged = true;
         SelectionChanged?.Invoke(this, null);
     }
 
+    /// <summary>
+    /// What is selected on the pages near the view. The rest, which can be a thousand pages, is only read when it is
+    /// wanted: see <see cref="ReadSelectionAsync"/> and <see cref="ReadSelectedTextAsync"/>.
+    /// </summary>
     public IReadOnlyList<TextSelectionSpan> GetSelection()
     {
         var list = new List<TextSelectionSpan>();
         if (!HasSelection) return list;
         var (s, e) = OrderedSelection();
         for (int p = s.Page; p <= e.Page; p++)
+            if (_pages.TryGetValue(p, out var info) && info.Text is { } text && SpanOn(p, text, s, e) is { } span) list.Add(span);
+        return list;
+    }
+
+    /// <summary>The text of <see cref="GetSelection"/>.</summary>
+    public string GetSelectedText() => string.Join('\n', GetSelection().Select(span => span.Text));
+
+    /// <summary>All of the selection, with its place on its pages and the text of the whole page. Pages that are damaged are left out.</summary>
+    /// <exception cref="PdfLoadException">The file is out of reach.</exception>
+    public async Task<IReadOnlyList<(TextSelectionSpan Span, string PageText)>> ReadSelectionAsync()
+    {
+        var list = new List<(TextSelectionSpan, string)>();
+        if (!HasSelection || _doc is not { } doc) return list;
+        var (s, e) = OrderedSelection();
+        for (int p = s.Page; p <= e.Page; p++)
         {
-            string? text = null;
-            PageText? pt = null;
-            if (_pages.TryGetValue(p, out var info) && info.Text != null) { pt = info.Text; text = pt.Text; }
-            else if (_selText.TryGetValue(p, out var st)) text = st;
-            if (text == null) continue;
-            if (!SelectionRangeOnPage(p, text.Length, out int start, out int len)) continue;
-            IReadOnlyList<PdfRect> rects = Array.Empty<PdfRect>();
-            if (pt != null) { try { rects = pt.GetRangeRects(start, len); } catch { rects = Array.Empty<PdfRect>(); } }
-            list.Add(new TextSelectionSpan(p, start, len, text.Substring(start, len), rects));
+            try
+            {
+                var text = await doc.GetPageTextAsync(p, RenderPriority.Secondary, cache: false, CancellationToken.None);
+                if (SpanOn(p, text, s, e) is { } span) list.Add((span, text.Text));
+            }
+            catch (PdfLoadException ex) when (!IsOutOfReach(ex)) { }
         }
         return list;
     }
 
-    public string GetSelectedText()
+    /// <summary>The text of all of the selection, a line for each page. Pages that are damaged are left out.</summary>
+    /// <exception cref="PdfLoadException">The file is out of reach.</exception>
+    public async Task<string> ReadSelectedTextAsync()
     {
-        var spans = GetSelection();
-        if (spans.Count == 0) return "";
-        var sb = new StringBuilder();
-        for (int i = 0; i < spans.Count; i++)
-        {
-            if (i > 0) sb.Append('\n');
-            sb.Append(spans[i].Text);
-        }
-        return sb.ToString();
-    }
-
-    /// <summary>Copies the selected text, passed through <paramref name="edit"/> if given. False when nothing is selected.</summary>
-    public bool CopySelection(Func<string, string>? edit = null)
-    {
-        if (!HasSelection) return false;
-        _copyEdit = edit;
-        if (SelectionTextsComplete())
-        {
-            SetClipboard(edit?.Invoke(GetSelectedText()) ?? GetSelectedText());
-            return true;
-        }
-        // Some pages' text is still loading (e.g. Select All on a long document): copy once it arrives.
-        _copyWhenComplete = true;
-        EnsureSelectionTexts();
-        return true;
-    }
-
-    private bool _copyWhenComplete;
-    private Func<string, string>? _copyEdit;
-    private int _selTextLoads;
-
-    private static void SetClipboard(string text)
-    {
-        try
-        {
-            var dp = new DataPackage();
-            dp.SetText(text);
-            Clipboard.SetContent(dp);
-            Clipboard.Flush();
-        }
-        catch { }
-    }
-
-    private bool SelectionTextsComplete()
-    {
-        if (!HasSelection) return true;
+        if (!HasSelection || _doc is not { } doc) return "";
         var (s, e) = OrderedSelection();
+        var all = new StringBuilder();
         for (int p = s.Page; p <= e.Page; p++)
-            if (PageTextLength(p) < 0) return false;
-        return true;
-    }
-
-    private void EnsureSelectionTexts()
-    {
-        if (_doc == null || !HasSelection || _selTextLoads > 0) return;
-        var (s, e) = OrderedSelection();
-        List<int>? missing = null;
-        for (int p = s.Page; p <= e.Page; p++)
-            if (PageTextLength(p) < 0) (missing ??= []).Add(p);
-        if (missing == null) { CompleteDeferredCopy(); return; }
-        _selTextLoads++;
-        _ = LoadSelectionTextsAsync(_doc, missing, _gen);
-    }
-
-    private async Task LoadSelectionTextsAsync(PdfDocument doc, List<int> pages, int gen)
-    {
-        var results = new List<(int Page, string Text)>(pages.Count);
-        foreach (int p in pages)
         {
-            if (_closed || gen != _gen) break;
             try
             {
-                var t = await doc.GetPageTextAsync(p).ConfigureAwait(false);
-                results.Add((p, t?.Text ?? ""));
+                string text = (await doc.Text.GetAsync(p, RenderPriority.Secondary, CancellationToken.None)).Text;
+                var (start, end) = RangeOn(p, text.Length, s, e);
+                if (end == start) continue;
+                if (all.Length > 0) all.Append('\n');
+                all.Append(text, start, end - start);
             }
-            catch { results.Add((p, "")); }
+            catch (PdfLoadException ex) when (!IsOutOfReach(ex)) { }
         }
-        _dq.TryEnqueue(() =>
-        {
-            _selTextLoads = Math.Max(0, _selTextLoads - 1);
-            if (_closed || gen != _gen) return;
-            foreach (var (p, t) in results) _selText[p] = t;
-            InvalidateVisibleSelection();
-            EnsureSelectionTexts();
-        });
+        return all.ToString();
     }
 
-    private void CompleteDeferredCopy()
+    private static TextSelectionSpan? SpanOn(int page, PageText text, TextPos from, TextPos to)
     {
-        if (!_copyWhenComplete) return;
-        _copyWhenComplete = false;
-        if (HasSelection) SetClipboard(_copyEdit?.Invoke(GetSelectedText()) ?? GetSelectedText());
+        var (start, end) = RangeOn(page, text.Text.Length, from, to);
+        return end > start ? new TextSelectionSpan(page, start, end - start, text.Text[start..end], text.GetRangeRects(start, end - start)) : null;
     }
 
-    private void InvalidateVisibleSelection()
+    /// <summary>The part of a page that lies between two places, one of which may be past the end of its text.</summary>
+    private static (int Start, int End) RangeOn(int page, int length, TextPos from, TextPos to)
     {
-        if (!HasSelection || !IsReady) return;
-        var vis = VisibleContentRect();
-        int a = Math.Max(0, _layout.PageAt(vis.Y)), b = Math.Max(0, _layout.LastPageAt(vis.Bottom));
-        var (s, e) = OrderedSelection();
-        InvalidatePages(Math.Max(a, s.Page), Math.Min(b, e.Page));
+        int start = page == from.Page ? Math.Clamp(from.Index, 0, length) : 0;
+        return (start, page == to.Page ? Math.Clamp(to.Index, start, length) : length);
     }
 
     public void SelectAll()
@@ -374,9 +333,7 @@ public sealed partial class PdfViewport
         bool had = HasSelection;
         var (s, e) = OrderedSelection();
         _hasSel = false;
-        _copyWhenComplete = false;
         _selRectCache.Clear();
-        _selText.Clear();
         if (had)
         {
             InvalidatePages(s.Page, e.Page);
@@ -398,8 +355,8 @@ public sealed partial class PdfViewport
             foreach (var l in info.Links)
             {
                 if (!Expand(l.Bounds, 1).Contains(pt)) continue;
-                if (l.Destination is null && string.IsNullOrEmpty(l.Uri)) continue;
-                return new LinkTarget { Page = p, Bounds = l.Bounds, Destination = l.Destination, Uri = l.Uri };
+                if (l.Target is null && string.IsNullOrEmpty(l.Uri)) continue;
+                return new LinkTarget { Page = p, Bounds = l.Bounds, Target = l.Target, Uri = l.Uri };
             }
         }
         if (info.Refs != null)
@@ -419,16 +376,39 @@ public sealed partial class PdfViewport
 
     private static PdfRect Expand(PdfRect r, float d) => new(r.X - d, r.Y - d, r.Width + 2 * d, r.Height + 2 * d);
 
-    private LinkEventArgs MakeLinkArgs(LinkTarget t)
+    private LinkEventArgs MakeLinkArgs(LinkTarget t, PdfDestination destination)
     {
         var src = ContentToViewport(_layout.ToContent(t.Page, t.Bounds));
-        return new LinkEventArgs(t.Destination ?? new PdfDestination(t.Page), src, t.Label, t.Focus, t.Smart);
+        return new LinkEventArgs(destination, src, t.Label, t.Focus, t.Smart);
     }
 
-    private void ActivateLink(LinkTarget t)
+    /// <summary>Where on its page a link leads. Null when that is out of the document, or this one has been closed or replaced meanwhile.</summary>
+    private async Task<PdfDestination?> WhereAsync(LinkTarget t) =>
+        t.Destination ?? (t.Target is { } target ? await WhereAsync(target) : null);
+
+    private async Task<PdfDestination?> WhereAsync(PageTarget target)
     {
-        if (t.Destination is { } dest)
+        if (_doc is not { } doc || _layout.Count == 0) return null;
+        // The table of contents is still that of the version before for a moment, which may have had more pages.
+        if (target.PageIndex >= _layout.Count) target = new PageTarget(_layout.Count - 1);
+        int gen = _gen;
+        try
         {
+            var found = await doc.ResolveAsync(target);
+            return _closed || gen != _gen ? null : found;
+        }
+        catch (OperationCanceledException) { return null; } // closed
+    }
+
+    /// <summary>Counts whatever moves the view, by the reader's hand or on request: a place still being looked up is no longer wanted after that.</summary>
+    private int _moves;
+
+    private async void ActivateLink(LinkTarget t)
+    {
+        if (t.TargetPage is not null)
+        {
+            int move = ++_moves;
+            if (await WhereAsync(t) is not { } dest || move != _moves) return;
             Navigating?.Invoke(this, GetAnchor());
             NavigateTo(dest.PageIndex, dest.X, dest.Y, true, t.Focus);
             if (t.Focus is { } f) Flash(dest.PageIndex, f);
@@ -452,7 +432,7 @@ public sealed partial class PdfViewport
 
     private void UpdateHover(LinkTarget? link)
     {
-        if (link != null && link.Destination == null) link = null; // only internal links / references
+        if (link is { TargetPage: null }) link = null; // only internal links / references
         if (link != null && link.SameAs(_hoverLink)) return;
         EndHover();
         if (link == null) return;
@@ -469,11 +449,12 @@ public sealed partial class PdfViewport
         if (raised) LinkHoverEnded?.Invoke(this, null);
     }
 
-    private void OnHoverTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    private async void OnHoverTimerTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
     {
-        if (_closed || _hoverLink == null || _hoverRaised || _selDragging) return;
+        if (_closed || _hoverLink is not { } link || await WhereAsync(link) is not { } destination) return;
+        if (_hoverLink != link || _hoverRaised || _selDragging) return;
         _hoverRaised = true;
-        LinkHoverStarted?.Invoke(this, MakeLinkArgs(_hoverLink));
+        LinkHoverStarted?.Invoke(this, MakeLinkArgs(link, destination));
     }
 
     // ───────────────────────────── pointer handlers ─────────────────────────────
@@ -809,6 +790,7 @@ public sealed partial class PdfViewport
         if (!_panning)
         {
             if (Math.Abs(at.X - _panFrom.X) <= 4 && Math.Abs(at.Y - _panFrom.Y) <= 4) return;
+            _moves++;
             StopAnimations();
             EndHover();
             _panArmed = _panning = true;
@@ -908,7 +890,6 @@ public sealed partial class PdfViewport
             switch (key)
             {
                 case VirtualKey.A: SelectAll(); break;
-                case VirtualKey.C: handled = CopySelection(); break;
                 case VirtualKey.Home: ScrollToStart(); break;
                 case VirtualKey.End: ScrollToEnd(); break;
                 case VirtualKey.Right: NextPage(); break;
@@ -978,9 +959,9 @@ public sealed partial class PdfViewport
             if (info.Links != null)
                 foreach (var l in info.Links)
                 {
-                    if (l.Destination == null && (action == LinkHintAction.Preview || string.IsNullOrEmpty(l.Uri))) continue;
+                    if (l.Target == null && (action == LinkHintAction.Preview || string.IsNullOrEmpty(l.Uri))) continue;
                     if (!Overlaps(vis, _layout.ToContent(p, l.Bounds))) continue;
-                    found.Add(new LinkTarget { Page = p, Bounds = l.Bounds, Destination = l.Destination, Uri = l.Uri });
+                    found.Add(new LinkTarget { Page = p, Bounds = l.Bounds, Target = l.Target, Uri = l.Uri });
                 }
             if (info.Refs != null)
                 foreach (var r in info.Refs)
@@ -1029,14 +1010,18 @@ public sealed partial class PdfViewport
         {
             var action = _hintAction;
             CancelLinkHints();
-            if (action == LinkHintAction.Preview && exact.Destination != null)
-                PreviewRequested?.Invoke(this, MakeLinkArgs(exact));
+            if (action == LinkHintAction.Preview && exact.TargetPage != null) Preview(exact);
             else ActivateLink(exact);
             return true;
         }
         _hintTyped = typed;
         InvalidateHints();
         return true;
+    }
+
+    private async void Preview(LinkTarget link)
+    {
+        if (await WhereAsync(link) is { } destination) PreviewRequested?.Invoke(this, MakeLinkArgs(link, destination));
     }
 
     public void CancelLinkHints()

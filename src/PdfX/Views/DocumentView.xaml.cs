@@ -26,13 +26,18 @@ public sealed partial class DocumentView : UserControl
     private readonly DispatcherTimer _pillTimer = new() { Interval = TimeSpan.FromMilliseconds(1300) };
     private readonly HashSet<PdfViewport> _wired = [];
     private int _pillPage = -1;
+    private readonly CommandSet _commands;
     private double _ratioOrigin;
-    private bool _updatingFind;
 
-    public DocumentView(DocumentTab tab)
+    public DocumentView(DocumentTab tab, CommandSet commands)
     {
         Tab = tab;
+        _commands = commands;
         InitializeComponent();
+        CommandUi.Attach(FindPreviousButton, commands["find.previous"]);
+        CommandUi.Attach(FindNextButton, commands["find.next"]);
+        // A card with a column that stretches is as wide as its parent lets it be, unless told.
+        Root.SizeChanged += (_, e) => FindBar.Width = Math.Clamp(e.NewSize.Width - 36, 0, FindBar.MaxWidth);
 
         Motion.AttachEntrance(FindBar, new Vector2(0, -8));
         Motion.AttachEntrance(SelectionBar, new Vector2(0, 4), fromScale: 0.96f);
@@ -58,8 +63,6 @@ public sealed partial class DocumentView : UserControl
     public event EventHandler<PortalRequest>? PortalRequested;
     public event EventHandler? PortalHoverEnded;
     public event EventHandler<HighlightItem>? NoteRequested;
-    public event EventHandler<string>? PaletteRequested;
-    public event EventHandler? CopyAsParagraphRequested;
     public event EventHandler<(int PageIndex, PdfPoint Point)>? InverseSearchRequested;
     /// <summary>Pointer went down in a viewport: transient UI elsewhere should step aside.</summary>
     public event EventHandler? Interacted;
@@ -213,10 +216,7 @@ public sealed partial class DocumentView : UserControl
         FocusViewport();
     }
 
-    private void FindBox_TextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (!_updatingFind) Tab.FindQuery = FindBox.Text;
-    }
+    private void FindBox_TextChanged(object sender, TextChangedEventArgs e) => Tab.FindQuery = FindBox.Text;
 
     private void FindBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
@@ -243,23 +243,20 @@ public sealed partial class DocumentView : UserControl
         FindBox.Focus(FocusState.Programmatic);
     }
 
-    private void FindPrevious_Click(object sender, RoutedEventArgs e) => Tab.StepHit(-1);
-    private void FindNext_Click(object sender, RoutedEventArgs e) => Tab.StepHit(1);
     private void FindClose_Click(object sender, RoutedEventArgs e) => CloseFind();
 
     private void Tab_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         switch (e.PropertyName)
         {
-            case nameof(DocumentTab.FindCountText):
             case nameof(DocumentTab.FindFailed):
-                FindCount.Text = Tab.FindFailed ? Strings.NoResults : Tab.FindCountText;
-                FindCount.Foreground = Resource.Brush(Tab.FindFailed ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush");
+                FindCount.Style = Resource.Style(Tab.FindFailed ? "ProblemText" : "NumericCaptionText");
+                break;
+            case nameof(DocumentTab.FindSummary):
+                ToolTipService.SetToolTip(FindCount, Tab.FindFailed ? Tab.FindSummary : null);
                 break;
             case nameof(DocumentTab.FindQuery) when FindBox.Text != Tab.FindQuery:
-                _updatingFind = true;
                 FindBox.Text = Tab.FindQuery;
-                _updatingFind = false;
                 break;
         }
     }
@@ -270,16 +267,15 @@ public sealed partial class DocumentView : UserControl
     {
         var button = new Button
         {
-            Style = Resource.Style("ChromeButton"),
+            Style = Resource.Style("ChromeSmallButton"),
             Width = 28,
-            Height = 28,
-            Content = new Ellipse { Width = 14, Height = 14, Fill = new SolidColorBrush(Inks.Swatch(ink)) },
+            Content = new Ellipse { Width = 16, Height = 16, Fill = new SolidColorBrush(Inks.Swatch(ink)) },
         };
         ToolTipService.SetToolTip(button, $"{Strings.Highlight} · {Inks.Name(ink)}");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{Strings.Highlight} {Inks.Name(ink)}");
         button.Click += (_, _) =>
         {
-            Tab.HighlightSelection(ink);
+            _ = Tab.HighlightSelectionAsync(ink);
             HideSelectionBar();
         };
         return button;
@@ -308,15 +304,14 @@ public sealed partial class DocumentView : UserControl
 
     private void SelectionCopy_Click(object sender, RoutedEventArgs e)
     {
-        Tab.Active.CopySelection();
+        _ = Tab.CopySelectionAsync();
         HideSelectionBar();
     }
 
-    private void SelectionNote_Click(object sender, RoutedEventArgs e)
+    private async void SelectionNote_Click(object sender, RoutedEventArgs e)
     {
-        var item = Tab.HighlightSelection(HighlightColor.Yellow);
         HideSelectionBar();
-        if (item is not null) NoteRequested?.Invoke(this, item);
+        if (await Tab.HighlightSelectionAsync(HighlightColor.Yellow) is { } item) NoteRequested?.Invoke(this, item);
     }
 
     private void SelectionSearch_Click(object sender, RoutedEventArgs e)
@@ -331,63 +326,43 @@ public sealed partial class DocumentView : UserControl
         if (sender is not PdfViewport viewport || _presenting) return;
         bool hasPoint = args.TryGetPosition(viewport, out var point);
         var menu = new MenuFlyout();
+        var items = menu.Items;
 
-        var hit = hasPoint && viewport.HitTestHighlight(point) is { } id ? Tab.FindHighlight(id) : null;
-        if (hit is not null)
+        if (hasPoint && viewport.HitTestHighlight(point) is { } id && Tab.FindHighlight(id) is { } hit)
         {
-            Add(hit.HasNote ? Strings.EditNote : Strings.AddNote, "", () => NoteRequested?.Invoke(this, hit));
-            var inks = new MenuFlyoutSubItem { Text = Strings.Highlight, Icon = new FontIcon { Glyph = "" } };
-            foreach (var ink in Inks.All)
-            {
-                var color = ink;
-                var entry = new RadioMenuFlyoutItem { Text = Inks.Name(ink), GroupName = "ink", IsChecked = hit.Model.Color == ink };
-                entry.Click += (_, _) => Tab.UpdateHighlight(hit, color: color);
-                inks.Items.Add(entry);
-            }
-            menu.Items.Add(inks);
-            Add(Strings.Delete, "", () => Tab.RemoveHighlight(hit));
-            menu.Items.Add(new MenuFlyoutSeparator());
+            HighlightMenu.Fill(items, Tab, hit, () => NoteRequested?.Invoke(this, hit));
+            items.AddSeparator();
         }
-
         if (viewport.HasSelection)
         {
-            Add(Strings.Copy, "", () => viewport.CopySelection(), "Ctrl+C");
-            Add(Strings.CopyAsParagraph, "\uE8C8", () => CopyAsParagraphRequested?.Invoke(this, EventArgs.Empty), "Ctrl+Shift+C");
-            Add(Strings.Highlight, "", () => Tab.HighlightSelection(HighlightColor.Yellow), "Ctrl+H");
-            Add(Strings.SearchSelection, "", () => SelectionSearch_Click(this, new RoutedEventArgs()));
-            menu.Items.Add(new MenuFlyoutSeparator());
+            items.Add(_commands["copy"]);
+            items.Add(_commands["copy.paragraph"]);
+            HighlightMenu.AddInks(items, null, ink => _ = Tab.HighlightSelectionAsync(ink));
+            items.Add(Strings.SearchSelection, "\uE721", () => SelectionSearch_Click(this, new RoutedEventArgs()));
+            items.AddSeparator();
         }
-        Add(Strings.SelectAll, "", viewport.SelectAll, "Ctrl+A");
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Add(Strings.FitWidth, "", viewport.FitWidth);
-        Add(Strings.FitPage, "", viewport.FitPage);
-        Add(Strings.ActualSize, "", viewport.ActualSize);
+        foreach (string id2 in (ReadOnlySpan<string>)["select.all", "go.back", "go.forward"]) items.Add(_commands[id2]);
+        items.AddSeparator();
+        foreach (string id2 in (ReadOnlySpan<string>)["zoom.width", "zoom.page", "zoom.actual"]) items.Add(_commands[id2]);
 
         HideSelectionBar();
         if (hasPoint) menu.ShowAt(viewport, new FlyoutShowOptions { Position = point });
         else menu.ShowAt(viewport);
         args.Handled = true;
-
-        void Add(string text, string glyph, Action action, string? accelerator = null)
-        {
-            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
-            if (accelerator is not null) item.KeyboardAcceleratorTextOverride = accelerator;
-            item.Click += (_, _) => action();
-            menu.Items.Add(item);
-        }
     }
 
     // ───────────────────────── page indicator and key echo ─────────────────────────
 
+    /// <summary>Shows the page number for a moment whenever it changes.</summary>
+    public bool ShowsPageWhileMoving { get; set; }
+
     private void OnViewStateChanged()
     {
         int page = Tab.CurrentPage;
-        PagePillText.Text = Tab.PageLabel;
         if (page == _pillPage) return;
         bool first = _pillPage < 0;
         _pillPage = page;
-        if (first || _presenting) return; // do not announce the page a document simply opens on
-        PagePill.IsHitTestVisible = true;
+        if (first || _presenting || !ShowsPageWhileMoving) return; // do not announce the page a document simply opens on
         Motion.FadeTo(PagePill, 1f, Motion.Fast);
         _pillTimer.Stop();
         _pillTimer.Start();
@@ -396,11 +371,8 @@ public sealed partial class DocumentView : UserControl
     private void HidePill()
     {
         _pillTimer.Stop();
-        PagePill.IsHitTestVisible = false;
         Motion.FadeTo(PagePill, 0f, TimeSpan.FromMilliseconds(400));
     }
-
-    private void PagePill_Tapped(object sender, TappedRoutedEventArgs e) => PaletteRequested?.Invoke(this, ":");
 
     public void ShowKeyEcho(string text)
     {

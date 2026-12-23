@@ -26,7 +26,7 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="ListViewItem">
                             <Grid Background="Transparent" Margin="2,0">
-                                <Border x:Name="Fill" CornerRadius="6" BorderThickness="1"
+                                <Border x:Name="Fill" CornerRadius="{StaticResource RadiusControl}" BorderThickness="1"
                                         Background="{ThemeResource SubtleFillColorTransparentBrush}"
                                         BorderBrush="Transparent">
                                     <Border.BackgroundTransition>
@@ -55,6 +55,7 @@
                                             <VisualState.Setters>
                                                 <Setter Target="Fill.Background" Value="{ThemeResource TabSelectedFillBrush}"/>
                                                 <Setter Target="Fill.BorderBrush" Value="{ThemeResource TabSelectedStrokeBrush}"/>
+                                                <Setter Target="Content.Foreground" Value="{ThemeResource TabSelectedTextBrush}"/>
                                                 <Setter Target="Content.Opacity" Value="1"/>
                                             </VisualState.Setters>
                                         </VisualState>
@@ -62,6 +63,7 @@
                                             <VisualState.Setters>
                                                 <Setter Target="Fill.Background" Value="{ThemeResource TabSelectedFillBrush}"/>
                                                 <Setter Target="Fill.BorderBrush" Value="{ThemeResource TabSelectedStrokeBrush}"/>
+                                                <Setter Target="Content.Foreground" Value="{ThemeResource TabSelectedTextBrush}"/>
                                                 <Setter Target="Content.Opacity" Value="1"/>
                                             </VisualState.Setters>
                                         </VisualState>
@@ -69,6 +71,7 @@
                                             <VisualState.Setters>
                                                 <Setter Target="Fill.Background" Value="{ThemeResource TabSelectedFillBrush}"/>
                                                 <Setter Target="Fill.BorderBrush" Value="{ThemeResource TabSelectedStrokeBrush}"/>
+                                                <Setter Target="Content.Foreground" Value="{ThemeResource TabSelectedTextBrush}"/>
                                                 <Setter Target="Content.Opacity" Value="1"/>
                                             </VisualState.Setters>
                                         </VisualState>
@@ -93,12 +96,9 @@
         <!-- The whole top strip drags the window; interactive chrome is layered above it. -->
         <Border x:Name="DragRegion" Grid.ColumnSpan="2" Background="Transparent"/>
 
-        <!-- Sidebar: full height, straight on Mica, like a macOS source list. -->
-        <views:SidebarView x:Name="Sidebar" Grid.RowSpan="2" Visibility="Collapsed"
-                           ViewModel="{x:Bind ViewModel}"/>
-
-        <!-- Title row: tabs on the left, a handful of controls on the right. -->
-        <Grid x:Name="TitleRow" Grid.Column="1">
+        <!-- Title row: tabs on the left, a handful of controls on the right. What does not fit goes in this order:
+             the zoom buttons, then the percentage (see UpdateTitleBar). -->
+        <Grid x:Name="TitleRow" Grid.Column="1" SizeChanged="TitleRow_SizeChanged">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="ToggleInset" Width="52"/>
                 <ColumnDefinition Width="*"/>
@@ -106,12 +106,14 @@
                 <ColumnDefinition x:Name="CaptionInset" Width="138"/>
             </Grid.ColumnDefinitions>
 
-            <Grid Grid.Column="1" x:Name="TabArea" SizeChanged="TabArea_SizeChanged">
+            <Grid Grid.Column="1">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
+                <!-- Scrolls when there are more tabs than room; the wheel moves it, and the active tab is kept in sight. -->
                 <ListView x:Name="TabStrip" Height="32" VerticalAlignment="Center"
                           ItemsSource="{x:Bind ViewModel.Tabs}"
                           SelectedItem="{x:Bind ViewModel.ActiveTab, Mode=TwoWay}"
@@ -119,11 +121,11 @@
                           SelectionMode="Single" IsItemClickEnabled="False"
                           ContextRequested="Tab_ContextRequested"
                           CanReorderItems="True" CanDragItems="True" AllowDrop="True"
-                          ScrollViewer.HorizontalScrollMode="Disabled"
+                          ScrollViewer.HorizontalScrollMode="Enabled"
                           ScrollViewer.HorizontalScrollBarVisibility="Hidden"
                           ScrollViewer.VerticalScrollMode="Disabled"
-                          ScrollViewer.VerticalScrollBarVisibility="Hidden"
-                          AutomationProperties.Name="{x:Bind local:Strings.GroupTabs}">
+                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                          AutomationProperties.Name="{x:Bind local:Strings.OpenDocuments}">
                     <ListView.ItemsPanel>
                         <ItemsPanelTemplate>
                             <ItemsStackPanel Orientation="Horizontal"/>
@@ -141,11 +143,9 @@
                                   ToolTipService.ToolTip="{x:Bind FilePath}"
                                   PointerEntered="Tab_PointerEntered" PointerExited="Tab_PointerExited"
                                   PointerPressed="Tab_PointerPressed">
-                                <TextBlock Text="{x:Bind Title}" FontSize="12" Margin="12,0,30,1"
-                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                <Button Style="{StaticResource ChromeButton}" Width="20" Height="20" FontSize="8"
-                                        Content="&#xE8BB;" HorizontalAlignment="Right" Margin="0,0,6,0"
-                                        Opacity="{x:Bind CloseAffordance, Mode=OneWay}" IsTabStop="False"
+                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource TabText}" Margin="12,0,32,0"/>
+                                <Button Style="{StaticResource TabCloseButton}" HorizontalAlignment="Right" Margin="0,0,4,0"
+                                        Opacity="{x:Bind CloseAffordance, Mode=OneWay}"
                                         Click="TabClose_Click"
                                         ToolTipService.ToolTip="{x:Bind local:Strings.CloseTab}"
                                         AutomationProperties.Name="{x:Bind local:Strings.CloseTab}"/>
@@ -153,40 +153,38 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
-                <Button Grid.Column="1" x:Name="NewTabButton" Style="{StaticResource ChromeButton}"
-                        Width="32" Margin="2,0,0,0" FontSize="12" Content="&#xE710;"
-                        Command="{x:Bind ViewModel.OpenFileCommand}"
-                        Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
-                        ToolTipService.ToolTip="{x:Bind local:Strings.NewTab}"
-                        AutomationProperties.Name="{x:Bind local:Strings.NewTab}"/>
+                <Button Grid.Column="1" x:Name="TabsButton" Style="{StaticResource ChromeSmallButton}" Content="&#xE70D;"
+                        Visibility="Collapsed"
+                        ToolTipService.ToolTip="{x:Bind local:Strings.OpenDocuments}"
+                        AutomationProperties.Name="{x:Bind local:Strings.OpenDocuments}">
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="TabsFlyout" Placement="BottomEdgeAlignedLeft" Opening="TabsFlyout_Opening"/>
+                    </Button.Flyout>
+                </Button>
+                <Button Grid.Column="2" x:Name="NewTabButton" Style="{StaticResource ChromeSmallButton}" Content="&#xE710;" Visibility="Collapsed"/>
             </Grid>
 
-            <StackPanel Grid.Column="2" x:Name="TitleControls" Orientation="Horizontal" VerticalAlignment="Center" Spacing="2">
-                <StackPanel Orientation="Horizontal" Spacing="2"
-                            Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}">
-                    <Button Style="{StaticResource ChromeButton}" Content="&#xE721;"
-                            Command="{x:Bind ViewModel.FindCommand}"
-                            ToolTipService.ToolTip="{x:Bind local:Strings.Find}"
-                            AutomationProperties.Name="{x:Bind local:Strings.Find}"/>
-                    <Border Width="1" Height="16" Margin="6,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-                    <Button Style="{StaticResource ChromeButton}" Width="32" FontSize="12" Content="&#xE738;"
-                            Command="{x:Bind ViewModel.ZoomOutCommand}"
-                            ToolTipService.ToolTip="{x:Bind local:Strings.ZoomOut}"
-                            AutomationProperties.Name="{x:Bind local:Strings.ZoomOut}"/>
+            <StackPanel Grid.Column="2" x:Name="TitleControls" Orientation="Horizontal" VerticalAlignment="Center" SizeChanged="TitleRow_SizeChanged">
+                <StackPanel Orientation="Horizontal" Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}">
+                    <Button x:Name="FindButton" Style="{StaticResource ChromeButton}" Content="&#xE721;"/>
+                    <Border Style="{StaticResource GroupDivider}"/>
+                    <!-- Where you are, and the way to somewhere else: click, type, Enter. -->
+                    <TextBox x:Name="PageBox" Style="{StaticResource QuietField}" Height="28" Padding="4,5,4,0" TextAlignment="Right"
+                             GotFocus="PageBox_GotFocus" LostFocus="PageBox_LostFocus" KeyDown="PageBox_KeyDown"/>
+                    <TextBlock x:Name="PageCount" Text="{x:Bind ViewModel.PageTotal, Mode=OneWay}" Style="{StaticResource NumericCaptionText}"
+                               VerticalAlignment="Center" Margin="4,0"/>
+                    <Border x:Name="ZoomDivider" Style="{StaticResource GroupDivider}"/>
+                    <Button x:Name="ZoomOutButton" Style="{StaticResource ChromeSmallButton}" Content="&#xE738;"/>
                     <Button x:Name="ZoomButton" Style="{StaticResource ChromeTextButton}"
                             ToolTipService.ToolTip="{x:Bind local:Strings.ZoomMenu}"
                             AutomationProperties.Name="{x:Bind local:Strings.ZoomMenu}">
-                        <TextBlock Text="{x:Bind ViewModel.ZoomLabel, Mode=OneWay}" FontSize="12"
-                                   Typography.NumeralAlignment="Tabular"/>
+                        <TextBlock Text="{x:Bind ViewModel.ZoomLabel, Mode=OneWay}" Typography.NumeralAlignment="Tabular"/>
                         <Button.Flyout>
                             <MenuFlyout x:Name="ZoomFlyout" Placement="BottomEdgeAlignedRight" Opening="ZoomFlyout_Opening"/>
                         </Button.Flyout>
                     </Button>
-                    <Button Style="{StaticResource ChromeButton}" Width="32" FontSize="12" Content="&#xE710;"
-                            Command="{x:Bind ViewModel.ZoomInCommand}"
-                            ToolTipService.ToolTip="{x:Bind local:Strings.ZoomIn}"
-                            AutomationProperties.Name="{x:Bind local:Strings.ZoomIn}"/>
-                    <Border Width="1" Height="16" Margin="6,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                    <Button x:Name="ZoomInButton" Style="{StaticResource ChromeSmallButton}" Content="&#xE710;"/>
+                    <Border Style="{StaticResource GroupDivider}"/>
                 </StackPanel>
                 <!-- Only present when a newer version has been found. -->
                 <Button x:Name="UpdateButton" Style="{StaticResource ChromeTextButton}" Margin="0,0,4,0"
@@ -194,10 +192,10 @@
                         Visibility="{x:Bind ViewModel.HasUpdate, Mode=OneWay}"
                         ToolTipService.ToolTip="{x:Bind local:Strings.UpdateChipTip}"
                         AutomationProperties.Name="{x:Bind local:Strings.UpdateChipTip}">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE896;" FontSize="12"
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE896;" FontSize="{StaticResource IconSmall}"
                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
-                        <TextBlock Text="{x:Bind local:Strings.UpdateChip}" FontSize="12" FontWeight="SemiBold"
+                        <TextBlock Text="{x:Bind local:Strings.UpdateChip}" FontWeight="SemiBold"
                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
                     </StackPanel>
                 </Button>
@@ -210,15 +208,6 @@
                 </Button>
             </StackPanel>
         </Grid>
-
-        <!-- One sidebar toggle that never moves, whether the sidebar is open or not. -->
-        <Button x:Name="SidebarToggle" Grid.ColumnSpan="2" Style="{StaticResource ChromeButton}"
-                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
-                Content="&#xE8A0;"
-                Command="{x:Bind ViewModel.ToggleSidebarCommand}"
-                Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}"
-                ToolTipService.ToolTip="{x:Bind local:Strings.ToggleSidebar}"
-                AutomationProperties.Name="{x:Bind local:Strings.ToggleSidebar}"/>
 
         <!-- The desk: documents live here. With nothing open the window is just a calm sheet of Mica. -->
         <Grid x:Name="ContentFrame" Grid.Row="1" Grid.Column="1">
@@ -237,16 +226,27 @@
             <!-- Shown while a file is dragged over the window. -->
             <Grid x:Name="DropOverlay" Visibility="Collapsed" IsHitTestVisible="False"
                   Background="{ThemeResource ScrimBrush}">
-                <controls:Card Style="{StaticResource FloatingSurface}" Padding="22,16,26,17"
+                <controls:Card Style="{StaticResource FloatingSurface}" Padding="24,16"
                                HorizontalAlignment="Center" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="12">
-                        <FontIcon Glyph="&#xE896;" FontSize="18" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
-                        <TextBlock Text="{x:Bind local:Strings.DropToOpen}" FontSize="15" FontWeight="SemiBold"
-                                   VerticalAlignment="Center"/>
+                        <FontIcon Glyph="&#xE896;" FontSize="{StaticResource IconRegular}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+                        <TextBlock Text="{x:Bind local:Strings.DropToOpen}" Style="{StaticResource SubheadingText}" VerticalAlignment="Center"/>
                     </StackPanel>
                 </controls:Card>
             </Grid>
         </Grid>
+
+        <!-- Sidebar: full height, straight on Mica, beside the page. In a narrow window it lies over the page
+             instead, and a click next to it puts it away. -->
+        <Border x:Name="SidebarScrim" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"
+                Background="{ThemeResource ScrimBrush}" Tapped="SidebarScrim_Tapped"/>
+        <views:SidebarView x:Name="Sidebar" Grid.RowSpan="2" Visibility="Collapsed"
+                           ViewModel="{x:Bind ViewModel}"/>
+
+        <!-- One sidebar toggle that never moves, whether the sidebar is open or not. -->
+        <Button x:Name="SidebarToggle" Grid.ColumnSpan="2" Style="{StaticResource ChromeButton}"
+                HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0" Content="&#xE8A0;"
+                Visibility="{x:Bind ViewModel.HasDocument, Mode=OneWay}"/>
 
         <!-- Sidebar resize grip, straddling the seam. -->
         <controls:Sizer x:Name="SidebarSizer" Grid.RowSpan="2" Grid.Column="1" Width="8" Margin="-4,0,0,0"
@@ -256,26 +256,41 @@
         <!-- Things that float above everything: reference previews, the palette, brief notices. -->
         <Canvas x:Name="PortalLayer" Grid.RowSpan="2" Grid.ColumnSpan="2"/>
         <views:CommandPalette x:Name="Palette" Grid.RowSpan="2" Grid.ColumnSpan="2" Visibility="Collapsed"/>
-        <controls:Card x:Name="Toast" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource FloatingSurface}"
-                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,72"
-                Padding="14,8" Visibility="Collapsed" IsHitTestVisible="False">
-            <TextBlock x:Name="ToastText" FontSize="13" AutomationProperties.LiveSetting="Polite"/>
+
+        <!-- A notice, over the middle of the page. Most pass by themselves; one that something went wrong stays until it is
+             put away. The parts that are not always there bring their own distance. -->
+        <controls:Card x:Name="Toast" Grid.Row="1" Grid.Column="1" Style="{StaticResource FloatingSurface}"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="24,0,24,64"
+                Padding="16,6,6,6" MaxWidth="560" Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <FontIcon x:Name="ToastIcon" Glyph="&#xE783;" FontSize="{StaticResource IconRegular}" VerticalAlignment="Top" Margin="0,8,12,0"
+                      Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+            <TextBlock x:Name="ToastText" Grid.Column="1" TextWrapping="Wrap" Margin="0,5,10,7" VerticalAlignment="Center"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <Button x:Name="ToastAction" Grid.Column="2" VerticalAlignment="Center" Margin="2,0,0,0" Click="ToastAction_Click"/>
+            <Button x:Name="ToastClose" Grid.Column="3" Style="{StaticResource ChromeSmallButton}" Content="&#xE8BB;" VerticalAlignment="Top"
+                    Margin="2,2,0,0" Click="ToastClose_Click"
+                    ToolTipService.ToolTip="{x:Bind local:Strings.Close}"
+                    AutomationProperties.Name="{x:Bind local:Strings.Close}"/>
         </controls:Card>
 
         <!-- A printout or a saved copy on its way: progress, and a way to stop it. -->
         <controls:Card x:Name="JobCard" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource FloatingSurface}"
                 HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,24"
-                Padding="16,10,8,10" Visibility="Collapsed">
+                Padding="16,12,8,12" Visibility="Collapsed">
             <StackPanel Orientation="Horizontal" Spacing="12">
                 <StackPanel VerticalAlignment="Center" Spacing="8" Width="220">
-                    <TextBlock x:Name="JobText" FontSize="13" TextTrimming="CharacterEllipsis"
-                               AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="JobText" Style="{StaticResource BodyText}" AutomationProperties.LiveSetting="Polite"/>
                     <ProgressBar x:Name="JobProgress"/>
                     <TextBlock x:Name="JobHint" Style="{StaticResource CaptionText}" TextWrapping="Wrap" Visibility="Collapsed"
                                Text="{x:Bind local:Strings.FinishingJob}"/>
                 </StackPanel>
-                <Button x:Name="JobCancel" Style="{StaticResource ChromeButton}" Width="32" Height="32" FontSize="12"
-                        Content="&#xE711;" Click="JobCancel_Click"
+                <Button x:Name="JobCancel" Style="{StaticResource ChromeSmallButton}" Content="&#xE8BB;" Click="JobCancel_Click"
                         ToolTipService.ToolTip="{x:Bind local:Strings.Cancel}"
                         AutomationProperties.Name="{x:Bind local:Strings.Cancel}"/>
             </StackPanel>

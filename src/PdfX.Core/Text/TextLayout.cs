@@ -8,7 +8,7 @@ internal static class TextLayout
     /// A new line starts after a line-break character, when the vertical extent stops overlapping,
     /// or on a large jump backwards (e.g. from the end of one column to the start of the next).
     /// </summary>
-    public static TextLine[] BuildLines(string text, PdfRect[] bounds, PdfRect[] groupBounds)
+    public static TextLine[] BuildLines(string text, ReadOnlySpan<PdfRect> bounds, ReadOnlySpan<PdfRect> groupBounds)
     {
         var lines = new List<TextLine>();
         int lineStart = 0;

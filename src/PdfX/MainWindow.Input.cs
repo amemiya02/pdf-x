@@ -60,15 +60,19 @@ public sealed partial class MainWindow
     private bool IsReading => ViewModel.ActiveTab is not null && !Palette.IsOpen && !IsTextInputFocused && !HasOpenPopup
         && Viewport is not { IsFillingIn: true };
 
+    private static bool IsLetterOfVim(VirtualKey key) => key is VirtualKey.D or VirtualKey.U or VirtualKey.E or VirtualKey.Y;
+
     private void Root_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Handled) return;
-        bool ctrl = IsDown(VirtualKey.Control), shift = IsDown(VirtualKey.Shift), alt = IsDown(VirtualKey.Menu);
+        var held = (IsDown(VirtualKey.Control) ? KeyModifiers.Ctrl : 0) | (IsDown(VirtualKey.Shift) ? KeyModifiers.Shift : 0)
+            | (IsDown(VirtualKey.Menu) ? KeyModifiers.Alt : 0);
+        var command = Commands.Find(new Shortcut(held, (int)e.Key));
 
         // The palette toggles from anywhere but a presentation, and otherwise keeps the keyboard to itself.
-        if (ctrl && !alt && e.Key == VirtualKey.K && !IsPresenting)
+        if (command?.Id == "palette" && !IsPresenting)
         {
-            if (Palette.IsOpen) Palette.Hide(); else if (!HasOpenPopup) Palette.Show();
+            if (Palette.IsOpen) Palette.Hide(); else if (!HasOpenPopup) command.Run();
             e.Handled = true;
             return;
         }
@@ -77,55 +81,18 @@ public sealed partial class MainWindow
         if (IsPresenting)
         {
             // Everything else either turns pages, which the viewport does, or belongs to the hidden chrome.
-            if (e.Key is VirtualKey.Escape or VirtualKey.F5 or VirtualKey.F11) e.Handled = Do(EndPresentation);
+            e.Handled = (e.Key == VirtualKey.Escape || command?.Id is "present" or "fullscreen") && Do(EndPresentation);
             return;
         }
 
-        var tab = ViewModel.ActiveTab;
-        e.Handled = (ctrl, alt, e.Key) switch
-        {
-            (false, false, VirtualKey.F11) => Do(ToggleFullScreen),
-            (false, false, VirtualKey.F5) => tab is not null && Do(TogglePresentation),
-            (false, false, VirtualKey.F1) => Do(() => _ = ShowShortcutsAsync()),
-            (false, false, VirtualKey.F3) => tab is not null && Do(() => tab.StepHit(shift ? -1 : 1)),
-            (false, false, VirtualKey.Escape) => HandleEscape(),
-
-            (true, false, VirtualKey.O) => Do(() => ViewModel.OpenFileCommand.Execute(null)),
-            (true, false, VirtualKey.W) => tab is not null && Do(() => _ = CloseTabAsync(tab)),
-            (true, false, VirtualKey.T) when shift => Do(() => _ = ViewModel.ReopenClosedTabAsync()),
-            (true, false, VirtualKey.P) => tab is not null && Do(() => _ = PrintAsync()),
-            (true, false, VirtualKey.S) => tab is not null && Do(() => _ = SaveCopyAsync()),
-            (true, false, VirtualKey.C) when shift && IsReading => Do(CopyAsParagraph),
-            (true, false, (VirtualKey)188) => Do(() => _ = ShowSettingsAsync()), // Ctrl+,
-            (false, true, VirtualKey.Enter) => tab is not null && Do(() => _ = ShowPropertiesAsync()),
-            (true, false, (VirtualKey)221) => tab is not null && Do(() => tab.Rotate(1)), // Ctrl+]
-            (true, false, (VirtualKey)219) => tab is not null && Do(() => tab.Rotate(-1)), // Ctrl+[
-            (true, false, VirtualKey.F) => tab is not null && Do(() => ShowFind(null)),
-            (true, false, VirtualKey.G) => tab is not null && Do(() => Palette.Show(":")),
-            (true, false, VirtualKey.B) => tab is not null && Do(() => ViewModel.ToggleSidebarCommand.Execute(null)),
-            (true, false, VirtualKey.H) => tab is not null && Do(() => HighlightSelection()),
-            (true, false, (VirtualKey)220) => tab is not null && Do(() => ToggleSplit(SplitMode.Columns)), // Ctrl+\
-            (true, false, VirtualKey.Tab) => Do(() => ViewModel.CycleTab(shift ? -1 : 1)),
-            (true, false, VirtualKey.PageDown) => Do(() => ViewModel.CycleTab(1)),
-            (true, false, VirtualKey.PageUp) => Do(() => ViewModel.CycleTab(-1)),
-
-            (true, false, (VirtualKey)187) or (true, false, VirtualKey.Add) => tab is not null && Do(() => Viewport?.ZoomIn()),
-            (true, false, (VirtualKey)189) or (true, false, VirtualKey.Subtract) => tab is not null && Do(() => Viewport?.ZoomOut()),
-            (true, false, VirtualKey.Number0) or (true, false, VirtualKey.NumberPad0) => tab is not null && Do(() => Viewport?.FitPage()),
-            (true, false, VirtualKey.Number1) or (true, false, VirtualKey.NumberPad1) => tab is not null && Do(() => Viewport?.ActualSize()),
-            (true, false, VirtualKey.Number2) or (true, false, VirtualKey.NumberPad2) => tab is not null && Do(() => Viewport?.FitWidth()),
-
-            (false, true, VirtualKey.Left) => tab is not null && Do(() => tab.Back()),
-            (false, true, VirtualKey.Right) => tab is not null && Do(() => tab.Forward()),
-            (false, true, >= VirtualKey.Number1 and <= VirtualKey.Number9) => SelectTab(e.Key - VirtualKey.Number1),
-
-            // Vim's control chords, only while reading and only the ones that do not shadow a
-            // Windows convention (Ctrl+F stays Find, Ctrl+O stays Open).
-            (true, false, VirtualKey.D or VirtualKey.U or VirtualKey.E or VirtualKey.Y)
-                when IsReading && Services.Settings.Current.VimKeys => FeedVim(VimKey.Ctrl((char)('a' + (e.Key - VirtualKey.A)))),
-
-            _ => false,
-        };
+        // Vim's control chords, only while reading and only the ones that do not shadow a Windows
+        // convention: Ctrl+F stays Find, Ctrl+O stays Open, and Ctrl+Y redoes while there is something to redo.
+        bool runs = command is { IsAvailable: true } && (!command.YieldsToText || IsReading);
+        if (!runs && held == KeyModifiers.Ctrl && IsLetterOfVim(e.Key) && IsReading && Services.Settings.Current.VimKeys)
+            e.Handled = FeedVim(VimKey.Ctrl((char)('a' + (e.Key - VirtualKey.A))));
+        else if (runs) e.Handled = Do(command!.Run);
+        else if (e.Key == VirtualKey.Escape && held is KeyModifiers.None or KeyModifiers.Shift) e.Handled = HandleEscape();
+        else if (held == KeyModifiers.Alt && e.Key is >= VirtualKey.Number1 and <= VirtualKey.Number9) e.Handled = SelectTab(e.Key - VirtualKey.Number1);
     }
 
     private static bool Do(Action action)
@@ -147,11 +114,14 @@ public sealed partial class MainWindow
         var view = ActiveView;
         var viewport = Viewport;
         if (viewport is { IsFillingIn: true }) return false; // the form field has a use for it
+        if (PageBox.FocusState != FocusState.Unfocused) { view?.FocusViewport(); return true; }
         if (viewport is { IsShowingLinkHints: true }) { viewport.CancelLinkHints(); return true; }
         if (_vim.HasPending) { _vim.Reset(); return true; }
         if (ViewModel.ActiveTab is { IsFindOpen: true }) { view?.CloseFind(); return true; }
         if (DismissHoverPortals()) return true;
         if (viewport is { HasSelection: true }) { viewport.ClearSelection(); return true; }
+        if (_notices.Shown is { IsFailure: true }) { PutNoticeAway(); return true; }
+        if (ViewModel is { IsCompact: true, IsSidebarOpen: true }) { ViewModel.LeaveSidebar(); return true; }
         if (_fullScreen) { ToggleFullScreen(); return true; }
         return false;
     }
@@ -228,8 +198,8 @@ public sealed partial class MainWindow
             case VimActionKind.PreviousPage: v.PreviousPage(); break;
             case VimActionKind.ZoomIn: v.ZoomIn(); break;
             case VimActionKind.ZoomOut: v.ZoomOut(); break;
-            case VimActionKind.FitPage: v.FitPage(); break;
-            case VimActionKind.FitWidth: v.FitWidth(); break;
+            case VimActionKind.FitPage: ViewModel.Fit(DefaultZoomMode.FitPage); break;
+            case VimActionKind.FitWidth: ViewModel.Fit(DefaultZoomMode.FitWidth); break;
             case VimActionKind.StartSearch: ShowFind(null); break;
             case VimActionKind.NextMatch: tab.StepHit(1); break;
             case VimActionKind.PreviousMatch: tab.StepHit(-1); break;
@@ -248,10 +218,10 @@ public sealed partial class MainWindow
             case VimActionKind.Back: tab.Back(); break;
             case VimActionKind.Forward: tab.Forward(); break;
             case VimActionKind.OpenPalette: Palette.Show(); break;
-            case VimActionKind.ToggleSidebar: ViewModel.ToggleSidebarCommand.Execute(null); break;
+            case VimActionKind.ToggleSidebar: ViewModel.ToggleSidebar(); break;
             case VimActionKind.ToggleOutline: ViewModel.ShowPanel(SidebarPanel.Outline); break;
-            case VimActionKind.HighlightSelection: HighlightSelection(); break;
-            case VimActionKind.CopySelection: v.CopySelection(); break;
+            case VimActionKind.HighlightSelection: Commands["highlight"].Run(); break;
+            case VimActionKind.CopySelection: _ = tab.CopySelectionAsync(); break;
             case VimActionKind.NextTab: ViewModel.CycleTab(1); break;
             case VimActionKind.PreviousTab: ViewModel.CycleTab(-1); break;
             case VimActionKind.Escape: HandleEscape(); break;

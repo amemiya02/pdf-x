@@ -83,7 +83,7 @@ internal static class ReferencePatterns
     /// Scans one page's lines for definition sites. <paramref name="inReferences"/> carries the
     /// "inside the bibliography" state across pages; the updated state is returned.
     /// </summary>
-    public static bool CollectDefinitions(PageText page, bool inReferences, Action<ReferenceKind, string, DefinitionSite> add)
+    public static bool CollectDefinitions(PageProse page, bool inReferences, Action<ReferenceKind, string, DefinitionSite> add)
     {
         foreach (var line in page.Lines)
         {

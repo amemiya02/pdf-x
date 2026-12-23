@@ -87,9 +87,9 @@ internal sealed class UiaDocument : UiaElement, ITextProvider2, IScrollProvider
         _ = View;
         if (_pages.TryGet(number, out var known)) return known;
         var priority = oneOfMany ? RenderPriority.Thumbnail : RenderPriority.Visible;
-        var text = Await(() => _document.GetPageTextAsync(number, (int)priority, cache: !oneOfMany, CancellationToken.None));
+        var text = Await(() => _document.GetPageTextAsync(number, priority, cache: !oneOfMany, CancellationToken.None));
         var page = new AccessiblePage(text, Strings.PageWithoutText);
-        if (!oneOfMany) _pages.Add(number, page);
+        if (!oneOfMany && text is not null) _pages.Add(number, page);
         return page;
     }
 
@@ -126,9 +126,10 @@ internal sealed class UiaDocument : UiaElement, ITextProvider2, IScrollProvider
             found.Add(new UiaMark(this, number, count++, start, end, (PdfRect[])[link.Bounds], text, link));
         }
 
-        foreach (var link in Await(() => _document.GetLinksAsync(number)) ?? [])
-            if (link.Destination is not null || !string.IsNullOrEmpty(link.Uri))
-                AddLink(new LinkTarget { Page = number, Bounds = link.Bounds, Destination = link.Destination, Uri = link.Uri });
+        var links = Await(() => _document.GetLinksAsync(number));
+        foreach (var link in links ?? [])
+            if (link.Target is not null || !string.IsNullOrEmpty(link.Uri))
+                AddLink(new LinkTarget { Page = number, Bounds = link.Bounds, Target = link.Target, Uri = link.Uri });
         // Those the viewport recognises by itself. That can take it a while: it calls ForgetMarks when it has some.
         foreach (var r in OnUi(v => v.ReferencesOn(number)) ?? [])
             AddLink(new LinkTarget { Page = number, Bounds = r.SourceBounds, Destination = r.Destination, Label = r.Label, Focus = r.FocusRect, Smart = true });
@@ -142,7 +143,7 @@ internal sealed class UiaDocument : UiaElement, ITextProvider2, IScrollProvider
         }
 
         var marks = found.OrderBy(m => m.Start).ThenByDescending(m => m.End).ToArray();
-        _marks.Add(number, marks);
+        if (links is not null && _pages.TryGet(number, out _)) _marks.Add(number, marks); // or the file may be out of reach for now
         if (version != Volatile.Read(ref _marksVersion)) _marks.Clear(); // they may be the ones from before
         return marks;
     }

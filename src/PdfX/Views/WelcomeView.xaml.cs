@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using PdfX.ViewModels;
 
 namespace PdfX.Views;
@@ -39,12 +38,25 @@ public sealed partial class WelcomeView : UserControl
         }
     }
 
-    /// <summary>The app icon, decoded at the size it is shown.</summary>
-    public ImageSource Icon { get; } = new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.png")))
+    public ImageSource Icon { get; } = Resource.AppIcon(56);
+
+    public CommandSet Commands
     {
-        DecodePixelWidth = 168,
-        DecodePixelType = DecodePixelType.Physical,
-    };
+        set
+        {
+            CommandUi.Attach(OpenButton, value["file.open"]);
+            Hint(value["palette"]);
+            Hint(value["help.keys"]);
+
+            void Hint(Command command)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                row.Children.Add(new Border { Style = Resource.Style("KeyCap"), Child = new TextBlock { Text = command.Shortcut, Style = Resource.Style("CaptionText") } });
+                row.Children.Add(new TextBlock { Text = command.Title, Style = Resource.Style("CaptionText"), VerticalAlignment = VerticalAlignment.Center });
+                Hints.Children.Add(row);
+            }
+        }
+    }
 
     /// <summary>A full shelf lines up on the left of its column; an empty page gathers in the middle.</summary>
     public HorizontalAlignment Align(bool hasRecent) => hasRecent ? HorizontalAlignment.Stretch : HorizontalAlignment.Center;
@@ -63,19 +75,11 @@ public sealed partial class WelcomeView : UserControl
     {
         if (ContextItem.Find<RecentItem>(args) is not { } item || _viewModel is not { } viewModel) return;
         var menu = new MenuFlyout();
-        Add(Strings.Open.TrimEnd('…'), "", () => _ = viewModel.OpenAsync(item.FilePath));
-        Add(Strings.ShowInExplorer, "", () => MainWindow.RevealInExplorer(item.FilePath));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Add(Strings.RemoveFromRecent, "", () => viewModel.RemoveRecent(item.FilePath));
-        Add(Strings.ClearRecent, "", viewModel.ClearRecent);
-
+        menu.Items.Add(Strings.Open.TrimEnd('…'), "\uE8E5", () => _ = viewModel.OpenAsync(item.FilePath));
+        menu.Items.Add(Strings.ShowInExplorer, "\uE838", () => MainWindow.RevealInExplorer(item.FilePath));
+        menu.Items.AddSeparator();
+        menu.Items.Add(Strings.RemoveFromRecent, "\uE738", () => viewModel.RemoveRecent(item.FilePath));
+        menu.Items.Add(Strings.ClearRecent, "\uE74D", viewModel.ClearRecent);
         ContextItem.Show(menu, args);
-
-        void Add(string text, string glyph, Action action)
-        {
-            var entry = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
-            entry.Click += (_, _) => action();
-            menu.Items.Add(entry);
-        }
     }
 }

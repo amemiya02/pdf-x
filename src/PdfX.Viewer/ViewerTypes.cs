@@ -65,7 +65,12 @@ internal sealed class LinkTarget
 {
     public int Page;
     public PdfRect Bounds;
+    /// <summary>Of the file's own links, which have to be resolved before they can be followed…</summary>
+    public PageTarget? Target;
+    /// <summary>…and of those recognised in the text.</summary>
     public PdfDestination? Destination;
+    /// <summary>The page it leads to; null for one out of the document.</summary>
+    public int? TargetPage => Destination?.PageIndex ?? Target?.PageIndex;
     public string? Uri;
     public string? Label;
     public PdfRect? Focus;

@@ -10,7 +10,7 @@
     <controls:Card x:Name="Card" Depth="48" Style="{StaticResource FloatingSurface}">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="34"/>
+                <RowDefinition Height="36"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
@@ -23,22 +23,22 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="Caption" Style="{StaticResource NumericCaptionText}" VerticalAlignment="Center"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <ToggleButton x:Name="PinButton" Style="{StaticResource ChromeToggle}" Width="30" Height="26"
-                                  FontSize="13" Content="&#xE718;" Click="Pin_Click"
+                    <ToggleButton x:Name="PinButton" Style="{StaticResource ChromeSmallToggle}"
+                                  Content="&#xE718;" Click="Pin_Click"
                                   ToolTipService.ToolTip="{x:Bind local:Strings.Pin}"
                                   AutomationProperties.Name="{x:Bind local:Strings.Pin}"/>
-                    <Button Style="{StaticResource ChromeButton}" Width="30" Height="26" FontSize="13"
+                    <Button Style="{StaticResource ChromeSmallButton}"
                             Content="&#xE8A7;" Click="Jump_Click"
                             ToolTipService.ToolTip="{x:Bind local:Strings.JumpThere}"
                             AutomationProperties.Name="{x:Bind local:Strings.JumpThere}"/>
-                    <Button Style="{StaticResource ChromeButton}" Width="30" Height="26" FontSize="10"
+                    <Button Style="{StaticResource ChromeSmallButton}"
                             Content="&#xE8BB;" Click="Close_Click"
                             ToolTipService.ToolTip="{x:Bind local:Strings.Close}"
                             AutomationProperties.Name="{x:Bind local:Strings.Close}"/>
                 </StackPanel>
             </Grid>
 
-            <Border Grid.Row="1" x:Name="Body" CornerRadius="0,0,7,7"
+            <Border Grid.Row="1" x:Name="Body" CornerRadius="{StaticResource RadiusCardBottom}"
                     Background="{ThemeResource WorkspaceBrush}"
                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"/>
 

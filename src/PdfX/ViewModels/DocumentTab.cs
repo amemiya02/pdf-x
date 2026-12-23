@@ -61,8 +61,11 @@ public sealed partial class DocumentTab : ObservableObject
     public ObservableCollection<SearchHitItem> Hits { get; } = [];
 
     [ObservableProperty] public partial IReadOnlyList<OutlineItem> Outline { get; set; } = [];
-    [ObservableProperty] public partial bool ShowOutlineEmpty { get; set; }
-    [ObservableProperty] public partial bool ShowHighlightsEmpty { get; set; } = true;
+    /// <summary>Why there is no table of contents to be seen.</summary>
+    [ObservableProperty] public partial string OutlineNotice { get; set; } = "";
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasHighlights))] public partial bool ShowHighlightsEmpty { get; set; } = true;
+    public bool HasHighlights => !ShowHighlightsEmpty;
+    [ObservableProperty] public partial string HighlightSummary { get; set; } = "";
 
     [ObservableProperty] public partial int CurrentPage { get; set; }
 
@@ -72,7 +75,12 @@ public sealed partial class DocumentTab : ObservableObject
         if ((uint)newValue < (uint)Thumbnails.Count) Thumbnails[newValue].IsCurrent = true;
     }
     [ObservableProperty] public partial string ZoomLabel { get; set; } = "100%";
+    /// <summary>What the document calls the page being read: "12", "iv".</summary>
+    [ObservableProperty] public partial string PageName { get; set; } = "";
+    /// <summary>Where that is: "iv  ·  4 / 320".</summary>
     [ObservableProperty] public partial string PageLabel { get; set; } = "";
+    /// <summary>The paper the pages, and with them the thumbnails, are shown on.</summary>
+    public PageAppearance Appearance { get; private set; }
 
     [ObservableProperty] public partial SplitMode Split { get; set; }
     public double SplitRatio { get; set; } = 0.5;
@@ -90,6 +98,7 @@ public sealed partial class DocumentTab : ObservableObject
     [ObservableProperty] public partial bool FindUseRegex { get; set; }
     [ObservableProperty] public partial int ActiveHitIndex { get; set; } = -1;
     [ObservableProperty] public partial string FindSummary { get; set; } = "";
+    /// <summary>The place among the results, or in a word why there are none.</summary>
     [ObservableProperty] public partial string FindCountText { get; set; } = "";
     [ObservableProperty] public partial bool FindFailed { get; set; }
     public bool HasFindQuery => IsFindOpen && FindQuery.Length > 0;
@@ -140,6 +149,7 @@ public sealed partial class DocumentTab : ObservableObject
         int first = Active.CurrentPage, last = Active.CurrentRowLastPage;
         CurrentPage = first;
         ZoomLabel = $"{Math.Round(Active.Zoom * 100)}%";
+        PageName = LabelOf(first);
         string position = Strings.PageOf(first + 1, PageCount, last + 1);
         PageLabel = _pageLabels is null ? position
             : Strings.LabelledPage(last > first ? $"{LabelOf(first)}–{LabelOf(last)}" : LabelOf(first), position);
@@ -148,12 +158,16 @@ public sealed partial class DocumentTab : ObservableObject
 
     public void ApplySettings(AppSettings settings)
     {
+        if (Appearance != Shell.EffectiveAppearance)
+        {
+            Appearance = Shell.EffectiveAppearance;
+            foreach (var thumb in Thumbnails) thumb.Refresh();
+        }
         foreach (var v in Viewports())
         {
-            v.Appearance = Shell.EffectiveAppearance;
+            v.Appearance = Appearance;
             v.Spread = (PageSpread)(int)settings.PageSpread;
             v.RulerEnabled = settings.RulerEnabled && ReferenceEquals(v, Active);
-            v.SmoothScrolling = settings.SmoothScrolling;
         }
     }
 
@@ -182,7 +196,6 @@ public sealed partial class DocumentTab : ObservableObject
             second.Appearance = Primary.Appearance;
             second.Spread = Primary.Spread;
             second.Rotation = Rotation;
-            second.SmoothScrolling = Primary.SmoothScrolling;
             second.Document = Document;
             second.RestoreAnchor(Primary.GetAnchor());
             Secondary = second;
@@ -211,6 +224,17 @@ public sealed partial class DocumentTab : ObservableObject
     {
         if (record) History.Push(Active.GetAnchor());
         Active.GoTo(destination);
+    }
+
+    /// <summary>Follows an entry of the table of contents.</summary>
+    public void GoTo(PageTarget target) => Active.GoTo(target); // which tells the history where it leaves from
+
+    /// <summary>Goes to something on a page and points it out.</summary>
+    public void Show(int pageIndex, PdfRect passage)
+    {
+        History.Push(Active.GetAnchor());
+        Active.GoToPassage(pageIndex, passage);
+        Active.Flash(pageIndex, passage);
     }
 
     public void GoToPage(int pageIndex, bool record = true) =>
@@ -285,38 +309,55 @@ public sealed partial class DocumentTab : ObservableObject
         return found;
     }
 
-    /// <summary>Page names, then the table of contents, which shows them.</summary>
+    /// <summary>
+    /// The page meant by "iv", "12", "+5" or "-2", or null. In a book whose page 1 comes after a preface, 12 is the
+    /// one with 12 printed on it; without printed names, the twelfth.
+    /// </summary>
+    public int? FindPage(string text)
+    {
+        if (FindPageByLabel(text.Trim()) is >= 0 and var named) return named;
+        return PaletteQuery.Parse(text) switch
+        {
+            { Kind: PaletteQueryKind.Page, Number: var n } when n <= PageCount => n - 1,
+            { Kind: PaletteQueryKind.RelativePage, Number: var n } => Math.Clamp(CurrentPage + n, 0, PageCount - 1),
+            _ => null,
+        };
+    }
+
+    /// <summary>Page names, then the table of contents, which shows them. While the file is out of reach, tries again now and then.</summary>
     private async Task LoadStructureAsync()
     {
         var document = Document;
-        try
+        bool IsPast() => _closed || !ReferenceEquals(document, Document);
+        for (int wait = 2; ; wait = Math.Min(wait * 2, 60))
         {
-            var labels = await document.GetPageLabelsAsync(); // null, not an exception, when there are none
-            if (_closed || !ReferenceEquals(document, Document)) return;
-            if (labels is not null || _pageLabels is not null)
+            try
             {
-                _pageLabels = labels;
-                foreach (var thumb in Thumbnails) thumb.Label = LabelOf(thumb.PageIndex);
-                foreach (var h in Highlights) h.PageText = Strings.PageNamed(LabelOf(h.PageIndex));
-                RefreshViewState();
+                var labels = await document.GetPageLabelsAsync(); // null, not an exception, when there are none
+                if (IsPast()) return;
+                if (labels is not null || _pageLabels is not null)
+                {
+                    _pageLabels = labels;
+                    foreach (var thumb in Thumbnails) thumb.Label = LabelOf(thumb.PageIndex);
+                    foreach (var h in Highlights) h.PageText = Strings.PageNamed(LabelOf(h.PageIndex));
+                    RefreshViewState();
+                }
+                var nodes = await document.GetOutlineAsync();
+                if (IsPast()) return;
+                var outline = OutlineItem.Build(nodes, LabelOf);
+                OutlineItem.KeepExpansion(Outline, outline);
+                Outline = outline;
+                OutlineNotice = outline.Count == 0 ? Strings.NoOutline : "";
+                return;
             }
-        }
-        catch (Exception)
-        {
-            // Plain page numbers will do.
-        }
-        try
-        {
-            var nodes = await document.GetOutlineAsync();
-            if (_closed || !ReferenceEquals(document, Document)) return;
-            var outline = OutlineItem.Build(nodes, LabelOf);
-            OutlineItem.KeepExpansion(Outline, outline);
-            Outline = outline;
-            ShowOutlineEmpty = outline.Count == 0;
-        }
-        catch (Exception)
-        {
-            ShowOutlineEmpty = Outline.Count == 0;
+            catch (PdfLoadException)
+            {
+                if (IsPast()) return;
+                OutlineNotice = Outline.Count == 0 ? Strings.OutlineUnreadable : ""; // or that of the version before
+            }
+            catch (OperationCanceledException) { return; }
+            await Task.Delay(TimeSpan.FromSeconds(wait));
+            if (IsPast()) return;
         }
     }
 
@@ -357,7 +398,7 @@ public sealed partial class DocumentTab : ObservableObject
         var document = Document;
         try
         {
-            var notes = await LoadNotesAsync(document, FilePath);
+            var notes = await LoadNotesAsync(document);
             if (!_closed && ReferenceEquals(document, Document)) ShowNotes(Services.Notes.TryGetLoaded(document.DocumentId) ?? notes);
         }
         catch (Exception ex)
@@ -382,8 +423,36 @@ public sealed partial class DocumentTab : ObservableObject
     /// Reads the notes of a document. When the file is a changed version of one that has notes, its
     /// highlights are found again by their text, so they stay on the words they were made on.
     /// </summary>
-    private static Task<DocumentNotes> LoadNotesAsync(PdfDocument document, string filePath, PdfDocument? replaces = null) =>
-        Services.Notes.LoadAsync(document.DocumentId, filePath, document.LegacyDocumentId, highlights => RelocateAsync(document, highlights), replaces?.DocumentId);
+    private Task<DocumentNotes> LoadNotesAsync(PdfDocument document, PdfDocument? replaces = null) =>
+        Services.Notes.LoadAsync(document.DocumentId, FilePath, document.LegacyDocumentId, async highlights =>
+        {
+            try
+            {
+                var found = await RelocateAsync(document, highlights);
+                _dispatcher.TryEnqueue(() => _notesWait = 0);
+                return found;
+            }
+            catch (PdfLoadException ex) when (ex.Problem == PdfLoadProblem.Unreadable)
+            {
+                _dispatcher.TryEnqueue(() => _ = LoadNotesLaterAsync(document));
+                throw; // the store keeps them for the next time
+            }
+        }, replaces?.DocumentId);
+
+    /// <summary>The file was out of reach while its highlights were looked for: they are missing until it is there again.</summary>
+    private async Task LoadNotesLaterAsync(PdfDocument document)
+    {
+        if (_closed) return;
+        if (_notesWait == 0) Shell.NotifyProblem(Strings.OutOfReach);
+        _notesWait = _notesWait == 0 ? 5 : Math.Min(_notesWait * 2, 300);
+        await Task.Delay(TimeSpan.FromSeconds(_notesWait));
+        // A version that is about to be replaced must not take the notes back from the next one.
+        while (_checking is { IsCompleted: false } checking) await checking;
+        if (_closed || !ReferenceEquals(document, Document)) return;
+        await LoadNotesAsync();
+    }
+
+    private int _notesWait; // seconds, longer each time
 
     private static async Task<IReadOnlyList<Highlight>> RelocateAsync(PdfDocument document, IReadOnlyList<Highlight> highlights)
     {
@@ -403,20 +472,20 @@ public sealed partial class DocumentTab : ObservableObject
                 Rects = ToRects(at.Rects), Detached = false,
             };
             // The words around it may have been edited: the next revision is compared with these.
-            try { moved[i] = WithContext(moved[i], (await document.GetPageTextAsync(at.PageIndex)).Text); }
-            catch (Exception) { /* the old ones will do */ }
+            var page = await document.GetPageTextAsync(at.PageIndex);
+            moved[i] = WithContext(moved[i], page.Text);
         }
         return moved;
     }
 
     /// <summary>Adds the words around a highlight, which tell it from the same words elsewhere if the file changes.</summary>
-    private static Highlight WithContext(Highlight model, string pageText)
+    private static Highlight WithContext(Highlight model, string page)
     {
-        int start = Math.Clamp(model.CharIndex, 0, pageText.Length), end = Math.Clamp(start + model.Length, start, pageText.Length);
+        int start = Math.Clamp(model.CharIndex, 0, page.Length), end = Math.Clamp(start + model.Length, start, page.Length);
         return model with
         {
-            Before = pageText[Math.Max(0, start - Highlight.MaxContext)..start],
-            After = pageText[end..Math.Min(pageText.Length, end + Highlight.MaxContext)],
+            Before = page[Math.Max(0, start - Highlight.MaxContext)..start],
+            After = page[end..Math.Min(page.Length, end + Highlight.MaxContext)],
         };
     }
 
@@ -426,7 +495,7 @@ public sealed partial class DocumentTab : ObservableObject
         Highlights.Clear();
         foreach (var h in notes.Highlights.OrderBy(h => h.PageIndex).ThenBy(h => h.CharIndex))
             Highlights.Add(NewItem(h));
-        ShowHighlightsEmpty = Highlights.Count == 0;
+        CountHighlights();
         PushHighlights();
     }
 
@@ -440,41 +509,80 @@ public sealed partial class DocumentTab : ObservableObject
     }
 
     /// <summary>Turns the active selection into highlights (one per page). Returns the last one.</summary>
-    public HighlightItem? HighlightSelection(HighlightColor color, string? note = null)
+    public async Task<HighlightItem?> HighlightSelectionAsync(HighlightColor color)
     {
+        // Reading a long selection takes a moment. Pressing the key again meanwhile asks for the same highlights, not for more.
+        if (_highlighting) return null;
         if (!Active.HasSelection) { Shell.Notify(Strings.NothingSelected); return null; }
-        if (!NotesReady()) return null;
-        HighlightItem? last = null;
-        foreach (var span in Active.GetSelection())
+        var document = Document;
+        var pane = Active;
+        bool selectedAgain = false;
+        void Reselected(PdfViewport sender, object? args) => selectedAgain = true;
+        _highlighting = true;
+        pane.SelectionChanged += Reselected;
+        var models = new List<Highlight>();
+        try
         {
-            if (span.Length <= 0 || span.Rects.Count == 0) continue;
-            var model = Services.Notes.AddHighlight(Document.DocumentId,
-                Highlight.Create(span.PageIndex, span.CharIndex, span.Length, ToRects(span.Rects), span.Text, color, note), FilePath);
-            last = NewItem(model);
-            InsertSorted(last);
-            _ = RememberContextAsync(last);
+            foreach (var (span, page) in await pane.ReadSelectionAsync())
+                if (span.Rects.Count > 0)
+                    models.Add(WithContext(Highlight.Create(span.PageIndex, span.CharIndex, span.Length, ToRects(span.Rects), span.Text, color), page));
         }
-        if (last is null) return null;
-        Active.ClearSelection();
-        ShowHighlightsEmpty = false;
+        catch (OperationCanceledException) { return null; } // closed meanwhile
+        catch (PdfLoadException ex) { App.Log(ex); Shell.NotifyProblem(Strings.OutOfReach); return null; }
+        finally
+        {
+            _highlighting = false;
+            pane.SelectionChanged -= Reselected;
+        }
+        if (models.Count == 0 || _closed || !ReferenceEquals(document, Document) || !NotesReady()) return null;
+
+        HighlightItem last = null!;
+        var made = new HighlightChange[models.Count];
+        for (int i = 0; i < made.Length; i++)
+        {
+            made[i] = new(null, Services.Notes.AddHighlight(document.DocumentId, models[i], FilePath));
+            InsertSorted(last = NewItem(made[i].After!));
+        }
+        _history.Add(made);
+        if (!selectedAgain) pane.ClearSelection();
+        CountHighlights();
         PushHighlights();
         return last;
     }
 
-    private async Task RememberContextAsync(HighlightItem item)
+    private bool _highlighting; // the selection is being read
+
+    /// <summary>Copies all of the selected text, passed through <paramref name="edit"/> if given.</summary>
+    public Task CopySelectionAsync(Func<string, string>? edit = null)
     {
-        var document = Document;
-        try
+        return Shell.CopyAsync(ReadAsync(Active));
+
+        async Task<string> ReadAsync(PdfViewport pane)
         {
-            string text = (await document.GetPageTextAsync(item.PageIndex)).Text;
-            if (_closed || !ReferenceEquals(document, Document)) return;
-            var around = WithContext(item.Model, text);
-            Services.Notes.UpdateHighlight(document.DocumentId, item.Id, h => h with { Before = around.Before, After = around.After }, FilePath);
+            string text = await pane.ReadSelectedTextAsync();
+            return edit?.Invoke(text) ?? text;
         }
-        catch (Exception)
-        {
-            // Only a hint; the highlight works without it.
-        }
+    }
+
+    private readonly HighlightHistory _history = new();
+    public bool CanUndo => _history.CanUndo;
+    public bool CanRedo => _history.CanRedo;
+
+    /// <summary>Takes back what was last done to the highlights here: made, removed, recoloured, or given another note.</summary>
+    public void Undo() => Step(_history.Undo);
+    public void Redo() => Step(_history.Redo);
+
+    private void Step(Func<Func<HighlightChange, HighlightChange?>, bool> take)
+    {
+        if (!NotesReady()) return;
+        if (!take(change => Services.Notes.Make(Document.DocumentId, change, FilePath))) Shell.Notify(Strings.HighlightGone);
+        RefreshNotes();
+    }
+
+    private void CountHighlights()
+    {
+        ShowHighlightsEmpty = Highlights.Count == 0;
+        HighlightSummary = Strings.HighlightCount(Highlights.Count);
     }
 
     private void InsertSorted(HighlightItem item)
@@ -493,12 +601,14 @@ public sealed partial class DocumentTab : ObservableObject
         // highlight a new item: writing this one's data back would undo its move.
         if (FindHighlight(item.Id) is not { } shown) { Shell.Notify(Strings.HighlightGone); return false; }
         // Only what the reader changed: the rest may have been edited in another tab or window since it was shown here.
-        var stored = Services.Notes.UpdateHighlight(Document.DocumentId, item.Id, h => h with
+        Highlight? was = null;
+        var stored = Services.Notes.UpdateHighlight(Document.DocumentId, item.Id, h => (was = h) with
         {
             Color = color ?? h.Color,
             Note = setNote ? (string.IsNullOrWhiteSpace(note) ? null : note.Trim()) : h.Note,
         }, FilePath);
         if (stored is null) { Shell.Notify(Strings.HighlightGone); return false; }
+        if (was!.Color != stored.Color || was.Note != stored.Note) _history.Add(new HighlightChange(was, stored));
         // The place stays: while a new version of the file is loading, the store has that of the new one already.
         shown.Apply(shown.Model with { Color = stored.Color, Note = stored.Note });
         PushHighlights();
@@ -508,10 +618,21 @@ public sealed partial class DocumentTab : ObservableObject
     public void RemoveHighlight(HighlightItem item)
     {
         if (!NotesReady()) return;
-        Services.Notes.RemoveHighlight(Document.DocumentId, item.Id, FilePath);
-        if (FindHighlight(item.Id) is { } shown) Highlights.Remove(shown);
-        ShowHighlightsEmpty = Highlights.Count == 0;
-        PushHighlights();
+        string id = Document.DocumentId;
+        if (Services.Notes.Make(id, new HighlightChange(item.Model, null), FilePath) is { } removal)
+        {
+            _history.Add(removal);
+            // This one, even if something else has been done by the time it is clicked; but not in another version of the file,
+            // where its place means nothing.
+            Shell.Notify(Strings.HighlightDeleted, Strings.Undo, () =>
+            {
+                if (!_closed && Document.DocumentId == id && _history.IsLast(removal)) { Undo(); return; }
+                if (_closed || Document.DocumentId != id || !NotesReady() || Services.Notes.Make(id, removal.Reversed, FilePath) is not { } back) return;
+                _history.Add(back);
+                RefreshNotes();
+            });
+        }
+        RefreshNotes();
     }
 
     private void OnNotesChanged(object? sender, NotesChangedEventArgs e)
@@ -552,7 +673,7 @@ public sealed partial class DocumentTab : ObservableObject
         }
         foreach (var model in stored.Values) InsertSorted(NewItem(model));
         if (!changed && stored.Count == 0) return;
-        ShowHighlightsEmpty = Highlights.Count == 0;
+        CountHighlights();
         PushHighlights();
     }
 
@@ -626,6 +747,7 @@ public sealed partial class DocumentTab : ObservableObject
         {
             if (await Document.GetFormSupportAsync() == FormSupport.Xfa && !_closed) Shell.Notify(Strings.OfForm(FormNotice.XfaCannotBeFilledIn));
         }
+        catch (PdfLoadException) { _formChecked = false; } // out of reach: the next time this tab is looked at
         catch (Exception) { } // closed meanwhile
     }
 
@@ -648,11 +770,11 @@ public sealed partial class DocumentTab : ObservableObject
     /// <summary>Reloads if the file on disk is no longer the one on screen. Cheap to call; safe to call often.</summary>
     public void CheckFile()
     {
-        if (!_closed && Services.Settings.Current.ReloadChangedFiles) _ = MatchAsync();
+        if (!_closed) _ = MatchAsync();
     }
 
     /// <summary>
-    /// Reloads if needed, whatever the settings say. False when the file on disk still differs from the
+    /// Reloads if needed. False when the file on disk still differs from the
     /// one on screen, because it is incomplete or cannot be opened.
     /// </summary>
     public Task<bool> MatchFileAsync()
@@ -736,7 +858,7 @@ public sealed partial class DocumentTab : ObservableObject
             foreach (var h in Highlights) before[h.Id] = h.Model;
 
             DocumentNotes? notes = null;
-            try { notes = await LoadNotesAsync(fresh, FilePath, replaces: old); }
+            try { notes = await LoadNotesAsync(fresh, replaces: old); }
             catch (Exception ex) { App.Log(ex); } // the new version is still worth showing
             if (_closed) return true;
             if (HasEntriesToLose) return false;
@@ -748,6 +870,7 @@ public sealed partial class DocumentTab : ObservableObject
             Document = fresh;
             adopted = true;
             KeepEntries(); // counted in the version before
+            if (contentChanged) _history.Clear(); // it speaks of places in the version before
             CurrentPage = Math.Clamp(CurrentPage, 0, Math.Max(0, PageCount - 1));
             foreach (var v in Viewports()) v.ReplaceDocument(fresh);
             BuildThumbnails();
@@ -796,6 +919,9 @@ public sealed partial class DocumentTab : ObservableObject
 
     // ───────────────────────── find ─────────────────────────
 
+    /// <summary>The reader has turned from the results of this search to another panel of the sidebar.</summary>
+    internal bool HasLeftResults { get; set; }
+
     partial void OnIsFindOpenChanged(bool value)
     {
         OnPropertyChanged(nameof(HasFindQuery));
@@ -837,7 +963,7 @@ public sealed partial class DocumentTab : ObservableObject
         var cts = _findCts = new CancellationTokenSource();
         try
         {
-            await Task.Delay(140, cts.Token); // let fast typing settle
+            await Task.Delay(60, cts.Token); // between the keys of fast typing
             int startPage = Active.CurrentPage;
             var query = new SearchQuery(text, FindMatchCase, FindUseRegex, FindWholeWord);
             FindSummary = Strings.Searching;
@@ -872,28 +998,35 @@ public sealed partial class DocumentTab : ObservableObject
             }
             if (cts.IsCancellationRequested) return;
             PublishHits(capped, done: true);
+            if (_hits.Count == 0) FailFind(Document.IsKnownToHaveNoText ? (Strings.NoText, Strings.NoTextToSearch) : (Strings.NoResults, Strings.NoResults));
         }
         catch (OperationCanceledException) { }
-        catch (ArgumentException)
+        catch (PdfSearchIncompleteException ex) when (ex.UnreadPages < ex.PageCount) // the others have been searched
         {
-            // Invalid regular expression: keep the text, show the field in its error state.
-            FindFailed = true;
-            FindSummary = Strings.NoResults;
-            FindCountText = "";
+            if (cts.IsCancellationRequested) return;
+            PublishHits(capped: false, done: true);
+            if (_hits.Count == 0) FailFind((Strings.NoResults, Strings.NoResults));
+            FindSummary = $"{FindSummary} · {Strings.UnreadPages(ex.UnreadPages)}";
         }
-        catch (Exception)
+        catch (ArgumentException) { FailFind((Strings.InvalidPattern, Strings.InvalidPatternBody)); } // of a regular expression, perhaps still being typed
+        catch (Exception ex)
         {
-            FindSummary = Strings.NoResults;
+            App.Log(ex);
+            if (!cts.IsCancellationRequested) FailFind((Strings.SearchFailed, Strings.SearchFailedBody));
         }
+    }
+
+    private void FailFind((string InShort, string InFull) reason)
+    {
+        FindFailed = true;
+        (FindCountText, FindSummary) = reason;
     }
 
     private void PublishHits(bool capped, bool done)
     {
         foreach (var v in Viewports()) v.SetSearchHits(_hits, ActiveHitIndex);
         FindCountText = Strings.MatchPosition(ActiveHitIndex + 1, _hits.Count);
-        if (done) FindSummary = _hits.Count == 0 ? Strings.NoResults : Strings.ResultCount(_hits.Count, capped);
-        else if (_hits.Count > 0) FindSummary = Strings.ResultCount(_hits.Count, capped: true);
-        FindFailed = done && _hits.Count == 0;
+        if (_hits.Count > 0) FindSummary = Strings.ResultCount(_hits.Count, capped || !done);
     }
 
     public void ActivateHit(int index, bool scroll)
@@ -903,11 +1036,7 @@ public sealed partial class DocumentTab : ObservableObject
         var hit = _hits[index];
         foreach (var v in Viewports()) v.SetSearchHits(_hits, index);
         FindCountText = Strings.MatchPosition(index + 1, _hits.Count);
-        if (scroll && hit.Rects.Count > 0)
-        {
-            var r = hit.Rects[0];
-            Active.GoTo(new PdfDestination(hit.PageIndex, null, MathF.Max(0, r.Y - 140)));
-        }
+        if (scroll) Active.GoToText(hit.PageIndex, hit.CharIndex, hit.Length);
     }
 
     public void StepHit(int delta)

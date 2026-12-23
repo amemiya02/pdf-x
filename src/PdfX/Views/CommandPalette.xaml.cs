@@ -20,6 +20,13 @@ public sealed partial class CommandPalette : UserControl
         InitializeComponent();
         Motion.AttachEntrance(Card, new Vector2(0, -10), fromScale: 0.98f);
         Card.Visibility = Visibility.Collapsed;
+        SizeChanged += (_, e) =>
+        {
+            // A tenth of the way down, and never longer than the window.
+            double top = Math.Clamp(e.NewSize.Height / 10, 12, 88);
+            Card.Margin = Card.Margin with { Top = top };
+            Results.MaxHeight = Math.Clamp(e.NewSize.Height - top - 52 /* the field */ - 24, 80, 392);
+        };
     }
 
     /// <summary>Returns the rows for a query, best first.</summary>

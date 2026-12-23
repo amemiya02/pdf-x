@@ -12,7 +12,6 @@ internal sealed unsafe partial class NativeDocument : IDisposable
 
     private readonly FileSource _file;
     private readonly LruCache<int, LoadedPage> _pages;
-    private readonly PageGeometry[] _geometry;
     private nint _handle;
 
     private sealed class LoadedPage(nint handle, PageGeometry geometry, nint form)
@@ -36,10 +35,13 @@ internal sealed unsafe partial class NativeDocument : IDisposable
         _file = file;
         _handle = handle;
         PageCount = Math.Max(0, Pdfium.FPDF_GetPageCount(handle));
-        _geometry = new PageGeometry[PageCount];
         _pages = new LruCache<int, LoadedPage>(PageCacheSize, static p => p.Close());
         InitializeForm();
     }
+
+    private readonly long _openedAt = Environment.TickCount64;
+    /// <summary>Milliseconds until a page that was <see cref="LeftOut"/> is worth another attempt.</summary>
+    internal static int OpenedAgainAfter { get; set; } = 2000;
 
     public int PageCount { get; }
     public long FileLength => _file.Length;
@@ -65,8 +67,7 @@ internal sealed unsafe partial class NativeDocument : IDisposable
     }
 
     /// <summary>
-    /// A private second instance of this document, read through the same open file, to change and
-    /// throw away. Must be disposed before this one.
+    /// A second instance of this document, as it is in the file, read through the same open file.
     /// </summary>
     public NativeDocument OpenAgain(string? password) => Open(new FileSource(_file), password);
 
@@ -76,18 +77,56 @@ internal sealed unsafe partial class NativeDocument : IDisposable
         if (handle == 0)
         {
             uint error = Pdfium.FPDF_GetLastError();
+            bool unread = file.FailedReads > 0;
             file.Dispose();
             throw error switch
             {
+                _ when unread => new PdfLoadException("The file could not be read."), // whatever PDFium made of that
                 Pdfium.FPDF_ERR_PASSWORD => new PdfPasswordRequiredException(wrongPassword: !string.IsNullOrEmpty(password)),
                 Pdfium.FPDF_ERR_FILE => new PdfLoadException("The file could not be read."),
-                Pdfium.FPDF_ERR_FORMAT => new PdfLoadException("The file is not a PDF or is damaged."),
-                Pdfium.FPDF_ERR_SECURITY => new PdfLoadException("The document uses an unsupported security handler."),
-                Pdfium.FPDF_ERR_PAGE => new PdfLoadException("The document's page tree is damaged."),
-                _ => new PdfLoadException($"The document could not be loaded (PDFium error {error})."),
+                Pdfium.FPDF_ERR_FORMAT => new PdfLoadException("The file is not a PDF or is damaged.") { Problem = PdfLoadProblem.Damaged },
+                Pdfium.FPDF_ERR_SECURITY => new PdfLoadException("The document uses an unsupported security handler.") { Problem = PdfLoadProblem.UnsupportedProtection },
+                Pdfium.FPDF_ERR_PAGE => new PdfLoadException("The document's page tree is damaged.") { Problem = PdfLoadProblem.Damaged },
+                _ => new PdfLoadException($"The document could not be loaded (PDFium error {error}).") { Problem = PdfLoadProblem.Damaged },
             };
         }
-        return new NativeDocument(file, handle);
+        var document = new NativeDocument(file, handle);
+        if (file.FailedReads == 0) return document;
+        document.Dispose(); // opened after a fashion, with who knows how many pages missing
+        throw new PdfLoadException("The file could not be read.");
+    }
+
+    /// <summary>
+    /// Something could not be read. PDFium keeps what it has made of that, a font without its letters or a form without some
+    /// of its fields, for as long as the document is open: it has to be opened anew.
+    /// </summary>
+    public bool IsSpoilt { get; private set; }
+
+    /// <summary>Its handle to the file has gone bad, say.</summary>
+    public void GiveUp() => IsSpoilt = true;
+
+    /// <summary>
+    /// Asks something of the document. PDFium takes what it cannot read for empty: a drive that is gone for a moment would
+    /// leave a page without its text or its pictures. That is an error here, whatever was asked for.
+    /// </summary>
+    /// <exception cref="PdfLoadException">With <see cref="PdfLoadProblem.Unreadable"/>: ask again later.</exception>
+    public T Read<T>(Func<NativeDocument, T> work)
+    {
+        int failed = _file.FailedReads;
+        T result;
+        try { result = work(this); }
+        catch (Exception ex) when (_file.FailedReads != failed && ex is not OperationCanceledException) { throw Unread(ex); }
+        if (_file.FailedReads == failed) return result;
+        (result as IDisposable)?.Dispose();
+        throw Unread(null);
+
+        PdfLoadException Unread(Exception? cause)
+        {
+            IsSpoilt = true;
+            _pages.Clear();
+            _formSupport = null;
+            return new PdfLoadException("A part of the file could not be read.", cause);
+        }
     }
 
     public PdfSize[] ReadPageSizes()
@@ -222,6 +261,12 @@ internal sealed unsafe partial class NativeDocument : IDisposable
             throw new ArgumentOutOfRangeException(nameof(index));
         if (_pages.TryGet(index, out var cached))
             return cached;
+        if (_leftOut.Contains(index))
+        {
+            // Opening the document anew may well help, but not many times a second.
+            if (Environment.TickCount64 - _openedAt > OpenedAgainAfter) IsSpoilt = true;
+            throw new PdfLoadException("The page could not be read when a field on it was filled in.");
+        }
         var page = LoadPage(index);
         _pages.Add(index, page);
         return page;
@@ -231,10 +276,10 @@ internal sealed unsafe partial class NativeDocument : IDisposable
     {
         nint handle = Pdfium.FPDF_LoadPage(_handle, index);
         if (handle == 0)
-            throw new PdfLoadException($"Page {index + 1} could not be loaded.");
+            throw new PdfLoadException($"Page {index + 1} could not be loaded.") { Problem = PdfLoadProblem.Damaged };
         if (_form != 0)
             Pdfium.FORM_OnAfterLoadPage(handle, _form);
-        return new LoadedPage(handle, GeometryOf(index, handle), _form);
+        return new LoadedPage(handle, PageGeometry.FromPage(handle), _form);
     }
 
     private nint GetTextPage(LoadedPage page)
@@ -243,40 +288,9 @@ internal sealed unsafe partial class NativeDocument : IDisposable
         {
             page.TextPage = Pdfium.FPDFText_LoadPage(page.Handle);
             if (page.TextPage == 0)
-                throw new PdfLoadException("The page text could not be loaded.");
+                throw new PdfLoadException("The page text could not be loaded.") { Problem = PdfLoadProblem.Damaged };
         }
         return page.TextPage;
-    }
-
-    private PageGeometry GeometryOf(int index, nint handle)
-    {
-        ref PageGeometry slot = ref _geometry[index];
-        if (!slot.IsValid)
-            slot = PageGeometry.FromPage(handle);
-        return slot;
-    }
-
-    /// <summary>
-    /// Geometry of any page without disturbing the page LRU: callers may still be using a cached
-    /// page handle, so a lookup must never evict it.
-    /// </summary>
-    private PageGeometry GetGeometry(int index)
-    {
-        if (_geometry[index].IsValid)
-            return _geometry[index];
-        if (_pages.TryGet(index, out var cached))
-            return cached.Geometry;
-        nint handle = Pdfium.FPDF_LoadPage(_handle, index);
-        if (handle == 0)
-            return default;
-        try
-        {
-            return GeometryOf(index, handle);
-        }
-        finally
-        {
-            Pdfium.FPDF_ClosePage(handle);
-        }
     }
 
     private static string DecodeUtf16(ReadOnlySpan<byte> bytes)

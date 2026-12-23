@@ -106,9 +106,12 @@ internal static class Printer
                     {
                         ct.ThrowIfCancellationRequested(); // may have waited behind other work
                         check();
-                        var place = PrintPlacement.Compute(document.SizeOf(index), sheet, job.Scaling);
-                        document.Print(hdc, index, place.X, place.Y, place.Width, place.Height, place.QuarterTurns);
-                        return true;
+                        return document.Read(native =>
+                        {
+                            var place = PrintPlacement.Compute(native.SizeOf(index), sheet, job.Scaling);
+                            native.Print(hdc, index, place.X, place.Y, place.Width, place.Height, place.QuarterTurns);
+                            return true;
+                        });
                     }).ConfigureAwait(false);
                     await Task.Run(() => Check(Gdi.EndPage(hdc)), CancellationToken.None).ConfigureAwait(false);
                     progress?.Report(i + 1);

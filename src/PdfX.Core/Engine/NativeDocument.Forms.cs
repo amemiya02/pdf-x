@@ -106,10 +106,28 @@ internal sealed unsafe partial class NativeDocument
         if (_borrowed.TryGetValue(index, out var page) || _pages.TryGet(index, out page))
             return page.Handle;
         // Outside of an entry nobody would give the page back.
-        if (_changed is null)
+        if (_changed is null || _leftOut.Contains(index))
             return 0;
-        return (_borrowed[index] = LoadPage(index)).Handle;
+        int failed = _file.FailedReads;
+        try { page = LoadPage(index); }
+        finally
+        {
+            if (_file.FailedReads != failed) _leftOut.Add(index);
+        }
+        _lent.Add(index);
+        return (_borrowed[index] = page).Handle;
     }
+
+    private readonly HashSet<int> _leftOut = [], _lent = [];
+
+    /// <summary>Pages that show a field that was filled in, whether or not they could be read.</summary>
+    public IReadOnlyCollection<int> Lent => _lent;
+
+    /// <summary>Pages that show a field that was filled in but could not be read at the time.</summary>
+    public IReadOnlyCollection<int> LeftOut => _leftOut;
+
+    /// <summary>Fills in without these pages. Asking for one of them is an error from now on, as it lacks an entry.</summary>
+    public void LeaveOut(IEnumerable<int> pages) => _leftOut.UnionWith(pages);
 
     public FormSupport FormSupport => _formSupport ??= ReadFormSupport();
 
@@ -304,7 +322,8 @@ internal sealed unsafe partial class NativeDocument
 
     /// <summary>
     /// Fills in a field and returns what has to be drawn again: nothing when the field already had the
-    /// value or did not take it.
+    /// value or did not take it. Other pages that show the field may be out of reach: then the value is in
+    /// the document, but this instance is spoilt, and the pages are among those <see cref="LeftOut"/>.
     /// </summary>
     public IReadOnlyList<FormArea> Fill(FormEntry entry)
     {
@@ -314,6 +333,7 @@ internal sealed unsafe partial class NativeDocument
         nint annot = Pdfium.FPDFPage_GetAnnot(page.Handle, entry.Index);
         if (annot == 0)
             return [];
+        int failed = _file.FailedReads;
         _changed = [];
         try
         {
@@ -342,6 +362,7 @@ internal sealed unsafe partial class NativeDocument
             foreach (var borrowed in _borrowed.Values)
                 borrowed.Close();
             _borrowed.Clear();
+            IsSpoilt |= _file.FailedReads != failed;
         }
     }
 

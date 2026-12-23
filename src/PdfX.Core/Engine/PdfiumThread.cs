@@ -9,7 +9,7 @@ namespace PdfX.Core.Engine;
 internal static class PdfiumThread
 {
     /// <summary>Open/close: ahead of everything, in FIFO order so a close never overtakes its load.</summary>
-    public const int ControlPriority = -1;
+    public const int ControlPriority = -2;
 
     private static readonly object Gate = new(); // Monitor.Wait/Pulse need a plain object
     private static readonly PriorityQueue<WorkItem, (int Priority, long Order)> Queue = new();

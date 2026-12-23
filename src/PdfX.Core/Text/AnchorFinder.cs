@@ -31,31 +31,31 @@ internal static class AnchorFinder
 
     private sealed class Pages(PdfDocument document, CancellationToken ct)
     {
-        private readonly Engine.LruCache<int, (PageText Text, Squeezed Key)> _cache = new(PageCache);
+        private readonly Engine.LruCache<int, Squeezed> _cache = new(PageCache);
         private bool _anyRead;
         private PdfLoadException? _damage;
 
-        public async ValueTask<(PageText Text, Squeezed Key)> GetAsync(int index)
+        public async ValueTask<Squeezed> GetAsync(int index)
         {
             if (_cache.TryGet(index, out var cached))
                 return cached;
-            PageText text;
+            string text = "";
             try
             {
-                text = await document.GetPageTextAsync(index, (int)RenderPriority.Secondary, cache: false, ct).ConfigureAwait(false);
+                text = (await document.Text.GetAsync(index, RenderPriority.Secondary, ct).ConfigureAwait(false)).Text;
                 _anyRead = true;
             }
-            catch (PdfLoadException ex) // one damaged page must not cost the passages on all the others
+            // One damaged page must not cost the passages on all the others. One out of reach says nothing about them.
+            catch (PdfLoadException ex) when (ex.Problem == PdfLoadProblem.Damaged)
             {
-                text = new PageText(index, "", [], []);
                 _damage = ex;
             }
-            var entry = (text, Squeeze(text.Text));
-            _cache.Add(index, entry);
-            return entry;
+            var squeezed = Squeeze(text);
+            _cache.Add(index, squeezed);
+            return squeezed;
         }
 
-        /// <summary>Not a single page could be read: the file is out of reach, which does not mean that the passages are gone.</summary>
+        /// <summary>Not a single page could be read, which does not mean that the passages are gone.</summary>
         public void ThrowIfUnreadable()
         {
             if (!_anyRead && _damage is not null) throw _damage;
@@ -81,7 +81,7 @@ internal static class AnchorFinder
                 continue;
             foreach (int page in Around(anchors[i].PageIndex, NearbyPages, document.PageCount))
             {
-                var (_, key) = await pages.GetAsync(page).ConfigureAwait(false);
+                var key = await pages.GetAsync(page).ConfigureAwait(false);
                 best[i] = Better(best[i], FindExact(key, page, keys[i], anchors[i]));
                 if (best[i] is null) // looked for now, while the page is at hand; counts only if the passage is nowhere as it was
                     edited[i] ??= FindEdited(key, page, keys[i].Text);
@@ -97,7 +97,7 @@ internal static class AnchorFinder
             for (int page = 0; page < document.PageCount; page++)
             {
                 ct.ThrowIfCancellationRequested();
-                var (_, key) = await pages.GetAsync(page).ConfigureAwait(false);
+                var key = await pages.GetAsync(page).ConfigureAwait(false);
                 foreach (int i in unsettled)
                     best[i] = Better(best[i], FindExact(key, page, keys[i], anchors[i]));
             }
@@ -109,7 +109,8 @@ internal static class AnchorFinder
             // A common word in other surroundings is a different place, or a different document.
             if ((IsCertain(best[i], keys[i]) ? best[i] : edited[i]) is not { } found)
                 continue;
-            var (text, squeezed) = await pages.GetAsync(found.PageIndex).ConfigureAwait(false);
+            var squeezed = await pages.GetAsync(found.PageIndex).ConfigureAwait(false);
+            var text = await document.GetPageTextAsync(found.PageIndex, RenderPriority.Secondary, cache: false, ct).ConfigureAwait(false);
             int start = squeezed.Map[found.Start], length = squeezed.Map[found.End - 1] + 1 - start;
             result[i] = new TextLocation(found.PageIndex, start, length, text.Text.Substring(start, length), text.GetRangeRects(start, length));
         }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using PdfX.Core;
+using PdfX.Core.Engine;
 
 namespace PdfX.Core.Probe;
 
@@ -80,10 +81,12 @@ internal static partial class Tests
             p.Check("outline titles", outline[0].Title == "Introduction" && outline[1].Title == "Figures" && outline[2].Title == "参考文献",
                 string.Join(",", outline.Select(o => o.Title)));
             p.Check("outline child", outline[0].Children.Count == 1 && outline[0].Children[0].Title == "Background");
-            var d0 = outline[0].Destination;
-            p.Check("outline dest XYZ -> top-left", d0 is { PageIndex: 0 } && Near(d0.Value.X ?? -1, 72) && Near(d0.Value.Y ?? -1, 52), $"{d0}");
-            p.Check("outline action dest", outline[2].Destination is { PageIndex: 5 } d2 && Near(d2.Y ?? -1, 32), $"{outline[2].Destination}");
-            p.Check("outline child dest", outline[0].Children[0].Destination is { PageIndex: 1 } d1 && Near(d1.Y ?? -1, 192), $"{outline[0].Children[0].Destination}");
+            var d0 = await doc.ResolveAsync(outline[0].Target!.Value);
+            p.Check("outline dest XYZ -> top-left", d0 is { PageIndex: 0 } && Near(d0.X ?? -1, 72) && Near(d0.Y ?? -1, 52), $"{d0}");
+            var d2 = await doc.ResolveAsync(outline[2].Target!.Value);
+            p.Check("outline action dest", outline[2].Target is { PageIndex: 5 } && d2.PageIndex == 5 && Near(d2.Y ?? -1, 32), $"{d2}");
+            var d1 = await doc.ResolveAsync(outline[0].Children[0].Target!.Value);
+            p.Check("outline child dest", d1.PageIndex == 1 && Near(d1.Y ?? -1, 192), $"{d1}");
         }
         doc.Release();
     }
@@ -159,15 +162,15 @@ internal static partial class Tests
     {
         var doc = await PdfDocument.OpenAsync(path);
         var links = await doc.GetLinksAsync(0);
-        var internalLink = links.FirstOrDefault(l => l.Destination is not null);
-        p.Check("internal link annotation", internalLink is { Destination: { PageIndex: 2 } d } && Near(d.Y ?? -1, 492) && Near(d.X ?? -1, 72),
-            internalLink?.ToString());
+        var internalLink = links.FirstOrDefault(l => l.Target is not null);
+        var d = internalLink?.Target is { } target ? await doc.ResolveAsync(target) : default;
+        p.Check("internal link annotation", internalLink is { Target.PageIndex: 2 } && d.PageIndex == 2 && Near(d.Y ?? -1, 492) && Near(d.X ?? -1, 72), $"{internalLink} {d}");
         p.Check("internal link bounds", internalLink is not null && Near(internalLink.Bounds.X, 70) && Near(internalLink.Bounds.Y, 128) && Near(internalLink.Bounds.Height, 14));
         p.Check("URI link", links.Any(l => l.Uri == "https://example.org/"));
         p.Check("auto-detected web link", links.Any(l => l.Uri == "http://example.com/auto"), string.Join(", ", links.Select(l => l.Uri)));
         p.Check("links cached", ReferenceEquals(links, await doc.GetLinksAsync(0)));
         var page1 = await doc.GetLinksAsync(1);
-        p.Check("GoTo action link", page1.Any(l => l.Destination is { PageIndex: 5 }), string.Join(", ", page1));
+        p.Check("GoTo action link", page1.Any(l => l.Target is { PageIndex: 5 }), string.Join(", ", page1));
         doc.Release();
     }
 
@@ -734,16 +737,17 @@ internal static partial class Tests
             p.Check("hit indices map to page text", text.Text.Substring(h.CharIndex, h.Length) == "accuracy");
             p.Check("snippet marks the match", h.Snippet.Substring(h.SnippetMatchStart, h.SnippetMatchLength).Equals("accuracy", StringComparison.OrdinalIgnoreCase)
                 && h.Snippet.Length <= 30 + 8 + 50 && !h.Snippet.Contains('\n'), h.Snippet);
-            p.Check("hit has rects", h.Rects.Count == 1);
+            p.Check("the page knows where a hit is", text.GetRangeRects(h.CharIndex, h.Length).Count == 1);
         }
 
         var joined = (await All(new SearchQuery("experiment"))).Where(h => h.PageIndex == 0).ToList();
-        p.Check("match across hyphenated line break", joined.Count == 1 && joined[0].Rects.Count == 2, $"{joined.Count}");
         var p0 = await doc.GetPageTextAsync(0);
+        p.Check("match across hyphenated line break", joined.Count == 1 && p0.GetRangeRects(joined[0].CharIndex, joined[0].Length).Count == 2, $"{joined.Count}");
         var hyphenWord = p0.GetWordAt(p0.Text.IndexOf("experi", StringComparison.Ordinal));
         p.Check("PDFium hyphen marker exposed as soft hyphen", p0.Text.Substring(hyphenWord.Start, hyphenWord.Length) == $"experi{(char)0x00AD}ment");
         var acrossLine = await All(new SearchQuery("the numbers"));
-        p.Check("match across soft line break", acrossLine.Count == 1 && acrossLine[0].Rects.Count == 2, $"{acrossLine.Count}");
+        p.Check("match across soft line break", acrossLine.Count == 1
+            && (await doc.GetPageTextAsync(acrossLine[0].PageIndex)).GetRangeRects(acrossLine[0].CharIndex, acrossLine[0].Length).Count == 2, $"{acrossLine.Count}");
         p.Check("whole word rejects partial", (await All(new SearchQuery("experi", WholeWord: true))).Count == 0
             && (await All(new SearchQuery("column", WholeWord: true))).Count == 10);
         p.Check("partial without whole word", (await All(new SearchQuery("experi"))).Count == 2); // + "Experimental"
@@ -783,6 +787,395 @@ internal static partial class Tests
             p.Check("search cancellation", sw.ElapsedMilliseconds < 2000);
         }
         doc.Release();
+    }
+
+    /// <summary>What a search has read is there for the next one, for Smart Jump and for finding highlights again.</summary>
+    public static async Task DocumentText(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "document-text.pdf");
+        Fixtures.WriteLines(path, ["see Figure 1 here"], ["Figure 1. A needle"], ["the end"]);
+        var doc = await PdfDocument.OpenAsync(path);
+        p.Check("no page is read before it is needed", Enumerable.Range(0, 3).All(i => doc.Text.TryGet(i) is null));
+        await foreach (var _ in doc.SearchAsync(new SearchQuery("needle"))) { }
+        var read = Enumerable.Range(0, 3).Select(doc.Text.TryGet).ToArray();
+        p.Check("a search leaves the text of every page", read.All(r => r is not null));
+        await foreach (var _ in doc.SearchAsync(new SearchQuery("end"))) { }
+        var found = await doc.FindReferencesAsync(0);
+        await doc.LocateAsync([new TextAnchor(0, 0, "nowhere to be found in these pages at all")]);
+        p.Check("which is enough for Smart Jump", found is [{ Destination.PageIndex: 1 }], $"{found.Count}");
+        // With the file out of reach only what has been read before can be found.
+        using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            hold.Lock(0, hold.Length);
+            int hits = 0;
+            await foreach (var _ in doc.SearchAsync(new SearchQuery("the"))) hits++;
+            var there = await doc.LocateAsync([new TextAnchor(0, 0, "nowhere to be found in these pages at all")]);
+            p.Check("and is not read again", hits == 1 && there is [null], $"{hits}");
+            hold.Unlock(0, hold.Length);
+        }
+        p.Check("a document with text is not taken for a scan", !doc.IsKnownToHaveNoText);
+        doc.Release();
+
+        string blank = Path.Combine(workDir, "document-blank.pdf");
+        Fixtures.WriteLines(blank, [], []);
+        var scan = await PdfDocument.OpenAsync(blank);
+        bool before = scan.IsKnownToHaveNoText;
+        await foreach (var _ in scan.SearchAsync(new SearchQuery("anything"))) { }
+        p.Check("one without any is known as such once it has been searched", !before && scan.IsKnownToHaveNoText);
+        scan.Release();
+    }
+
+    /// <summary>The compact mapping back to the page's own text against the obvious one, which remembers the place of every character.</summary>
+    public static Task Normalizing(Checks p)
+    {
+        const string alphabet = "ab-\u2010\u00AD \t\r\n\n字";
+        var random = new Random(20251223);
+        string? wrong = null;
+        for (int round = 0; round < 20_000 && wrong is null; round++)
+        {
+            string s = string.Concat(Enumerable.Range(0, random.Next(24)).Select(_ => alphabet[random.Next(alphabet.Length)]));
+            var (text, map) = Plainly(s);
+            var normalized = Core.Text.NormalizedText.Create(s);
+            bool same = normalized.Text == text;
+            for (int from = 0; same && from < text.Length; from++)
+                for (int length = 1; same && from + length <= text.Length; length++)
+                    same = normalized.ToOriginal(from, length) == (map[from], map[from + length - 1] - map[from] + 1);
+            if (!same) wrong = string.Join(' ', s.Select(c => ((int)c).ToString("X4")));
+        }
+        p.Check("text without its line breaks leads back to the page's own", wrong is null, wrong);
+        return Task.CompletedTask;
+
+        static (string, int[]) Plainly(string s)
+        {
+            var text = new System.Text.StringBuilder();
+            var map = new List<int>();
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] == '\u00AD') continue;
+                if (s[i] is '\r' or '\n')
+                {
+                    int next = i;
+                    while (next < s.Length && s[next] is '\r' or '\n') next++;
+                    bool joined = text.Length > 1 && text[^1] is '-' or '\u2010' && text.Length > 1 && char.IsLetter(text[^2]) && next < s.Length && char.IsLetter(s[next]);
+                    if (joined) { text.Length--; map.RemoveAt(map.Count - 1); }
+                    else if (text.Length > 0 && text[^1] != ' ') { text.Append(' '); map.Add(i); }
+                    i = next - 1;
+                }
+                else if (!char.IsWhiteSpace(s[i])) { text.Append(s[i]); map.Add(i); }
+                else if (text.Length > 0 && text[^1] != ' ') { text.Append(' '); map.Add(i); }
+            }
+            return (text.ToString(), [.. map]);
+        }
+    }
+
+    /// <summary>One page of a long scan or an interrupted download can be broken: the others are still searched.</summary>
+    public static async Task SearchDamaged(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "search-damaged.pdf");
+        Fixtures.WriteLines(path, ["the first needle"], ["a needle nobody can read"], ["the last needle"]);
+        AnchorTests.BreakPages(path, 1);
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            foreach (string round in new[] { "at first", "again" })
+            {
+                var pages = new List<int>();
+                PdfSearchIncompleteException? incomplete = null;
+                try { await foreach (var hit in doc.SearchAsync(new SearchQuery("needle"))) pages.Add(hit.PageIndex); }
+                catch (PdfSearchIncompleteException ex) { incomplete = ex; }
+                p.Check($"a damaged page costs only its own hits, {round}", pages.SequenceEqual([0, 2]), string.Join(",", pages));
+                p.Check($"and the search says so, {round}", incomplete is { UnreadPages: 1, PageCount: 3 }, incomplete?.Message);
+            }
+        }
+        finally { doc.Release(); }
+    }
+
+    /// <summary>PDFium takes what it cannot read for empty. A drive that is gone for a moment must not leave a document without text for good.</summary>
+    public static async Task OutOfReach(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "out-of-reach.pdf");
+        Fixtures.WriteLines(path, [.. Enumerable.Range(0, 40).Select(i => new[] { $"needle number {i}" })]);
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                hold.Lock(0, hold.Length);
+                PdfSearchIncompleteException? incomplete = null;
+                int hits = 0;
+                try { await foreach (var _ in doc.SearchAsync(new SearchQuery("needle"))) hits++; }
+                catch (PdfSearchIncompleteException ex) { incomplete = ex; }
+                p.Check("pages out of reach are not taken for empty ones", hits + (incomplete?.UnreadPages ?? 0) == 40 && incomplete is not null, $"{hits} hits, {incomplete?.Message}");
+                p.Check("nor the document for a scan", !doc.IsKnownToHaveNoText);
+                hold.Unlock(0, hold.Length);
+            }
+            int found = 0;
+            await foreach (var _ in doc.SearchAsync(new SearchQuery("needle"))) found++;
+            p.Check("and all of it is there again once the file is", found == 40 && (await doc.GetPageTextAsync(39)).Text.Contains("39"), $"{found}");
+        }
+        finally { doc.Release(); }
+    }
+
+    /// <summary>
+    /// Whatever is asked for while the file cannot be read is an error, and one that says so: nothing is ever kept or saved
+    /// with a part missing. All of it is there again afterwards.
+    /// </summary>
+    public static async Task NothingInParts(Checks p, string main, string form, string workDir)
+    {
+        await AnyPart(p, main, form, workDir);
+        await GoneFromItsPlace(p, main, workDir);
+        string path = Path.Combine(workDir, "in-parts.pdf"), copy = Path.Combine(workDir, "in-parts-copy.pdf");
+        await Ask(main, "text", async doc => (await doc.GetPageTextAsync(0)).Text.Length > 100);
+        await Ask(main, "a tile", async doc => { using var tile = await doc.RenderAsync(new TileRequest(0, 1, 0, 0, 612, 792), RenderPriority.Visible); return MemoryMarshal.Cast<byte, uint>(tile!.AsSpan()).ContainsAnyExcept(0xFFFFFFFF); });
+        await Ask(main, "links", async doc => (await doc.GetLinksAsync(0)).Count == 3);
+        await Ask(main, "the table of contents", async doc => (await doc.GetOutlineAsync()).Count == 3);
+        await Ask(main, "what the text refers to", async doc => (await doc.FindReferencesAsync(0)).Count > 5);
+        await Ask(main, "the place of a passage", async doc => (await doc.LocateAsync([new TextAnchor(0, 0, "Eq. (4)", "", "")])) is [{ PageIndex: 0 }]);
+        await Ask(main, "a copy with a highlight", async doc => { await doc.SaveCopyAsync(copy, [new HighlightAnnotation(0, [new PdfRect(72, 40, 100, 14)], 0xFFD400)]); return new FileInfo(copy).Length > 1000; });
+        await Ask(form, "the fields of a form", async doc => (await doc.GetFormFieldsAsync(0)).Count == 3);
+
+        // A print job or a copy under way reads on while the document it was made from is opened anew.
+        File.Copy(main, path, overwrite: true);
+        var before = new FileSource(path);
+        string id = before.ComputeContentId();
+        var after = new FileSource(before);
+        before.Dispose();
+        before.Dispose();
+        p.Check("another reader of the file goes on when the first is gone", after.ComputeContentId() == id);
+        after.Dispose();
+        bool closed = true;
+        try { new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose(); } catch (IOException) { closed = false; }
+        p.Check("and the last one closes it", closed);
+
+        // The labels are read right after opening in the app, so they may well be the first to fail.
+        Fixtures.WriteLines(path, [.. Enumerable.Range(0, 40).Select(i => new[] { "some words" })]);
+        await Ask(path, "page names", async doc => (await doc.GetPageLabelsAsync()) is ["i", "ii", "1", ..]);
+
+        async Task Ask(string source, string what, Func<PdfDocument, Task<bool>> ask)
+        {
+            if (source != path) File.Copy(source, path, overwrite: true);
+            File.WriteAllText(copy, "what was there before");
+            var doc = await PdfDocument.OpenAsync(path);
+            try
+            {
+                PdfLoadException? failure = null;
+                using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    hold.Lock(0, hold.Length);
+                    try { await ask(doc); }
+                    catch (PdfLoadException ex) { failure = ex; }
+                    hold.Unlock(0, hold.Length);
+                }
+                p.Check($"{what}: an error while the file is out of reach", failure is { Problem: PdfLoadProblem.Unreadable }, failure?.Message);
+                p.Check($"{what}: a file that is there already is left alone", File.ReadAllText(copy) == "what was there before");
+                p.Check($"{what}: complete once it is there again", await ask(doc));
+            }
+            finally { doc.Release(); }
+        }
+    }
+
+    /// <summary>
+    /// Whichever part of a file cannot be read: every answer is an error or the whole of it. Only what the text refers to may
+    /// be less, as a single bad spot on a disk must not cost all of that; it is looked for again later.
+    /// </summary>
+    private static async Task AnyPart(Checks p, string main, string form, string workDir)
+    {
+        string path = Path.Combine(workDir, "any-part.pdf");
+        (string Name, Func<PdfDocument, Task<string>> Ask)[] questions =
+        [
+            ("text", async doc => string.Concat((await Task.WhenAll(Enumerable.Range(0, doc.PageCount).Select(i => doc.GetPageTextAsync(i)))).Select(t => t.Text))),
+            ("tile", async doc => { using var tile = await doc.RenderAsync(new TileRequest(0, 1, 0, 0, 612, 792), RenderPriority.Visible); return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tile!.AsSpan())); }),
+            ("links", async doc => string.Join(' ', (await doc.GetLinksAsync(0)).Select(l => $"{l.Bounds} {l.Target} {l.Uri}"))),
+            ("contents", async doc => Titles(await doc.GetOutlineAsync())),
+            ("fields", async doc => string.Join(' ', (await doc.GetFormFieldsAsync(0)).Select(f => $"{f.Name}={f.Value}"))),
+            ("references", async doc => string.Join('|', (await doc.FindReferencesAsync(0)).Select(r => $"{r.Label}>{r.Destination}"))),
+        ];
+        foreach (string source in new[] { main, form })
+        {
+            var places = Fixtures.Spread(source, path);
+            var whole = new Dictionary<string, string>();
+            var first = await PdfDocument.OpenAsync(path);
+            foreach (var (name, ask) in questions) whole[name] = await ask(first);
+            first.Release();
+
+            int errors = 0, answers = 0, fewer = 0;
+            var wrong = new List<string>();
+            foreach (var (at, length) in places)
+            {
+                var doc = await PdfDocument.OpenAsync(path);
+                doc.ReferencesAgainAfter = 0;
+                using var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                hold.Lock(at, length);
+                foreach (var (name, ask) in questions)
+                {
+                    try
+                    {
+                        string answer = await ask(doc);
+                        answers++;
+                        if (name == "references" && answer != whole[name] && answer.Split('|').All(r => whole[name].Contains(r))) fewer++;
+                        else if (answer != whole[name]) wrong.Add($"{name} without {at}: {string.Join('|', answer.Split('|').Except(whole[name].Split('|')))} instead of {string.Join('|', whole[name].Split('|').Except(answer.Split('|')))}");
+                    }
+                    catch (PdfLoadException ex) when (ex.Problem == PdfLoadProblem.Unreadable) { errors++; }
+                }
+                hold.Unlock(at, length);
+                foreach (var (name, ask) in questions)
+                    if (await ask(doc) is var later && later != whole[name]) wrong.Add($"{name} after {at}: {later}");
+                doc.Release();
+            }
+            p.Check($"{Path.GetFileName(source)}: with any part of it out of reach, an answer is whole or an error", wrong.Count == 0 && errors > 0 && answers > 0,
+                $"{answers} answers, {errors} errors, {fewer} with fewer references; {string.Join("; ", wrong.Take(3))}");
+            if (source == main) p.Check("a page out of reach does not cost the references to all others", fewer > 0);
+        }
+
+        static string Titles(IReadOnlyList<OutlineNode> nodes) => string.Concat(nodes.Select(n => $"{n.Title}({Titles(n.Children)})"));
+    }
+
+    /// <summary>
+    /// After a failed read a document is opened anew, which must lead to the same version even if its name does not any
+    /// more, and as long as it leads nowhere there is no answer at all. PDFium by itself would go on with half a font.
+    /// </summary>
+    private static async Task GoneFromItsPlace(Checks p, string main, string workDir)
+    {
+        string source = Path.Combine(workDir, "spread.pdf"), path = Path.Combine(workDir, "moved.pdf"), elsewhere = Path.Combine(workDir, "moved-away.pdf");
+        var places = Fixtures.Spread(main, source);
+        var first = await PdfDocument.OpenAsync(source);
+        var whole = await Pages(first);
+        first.Release();
+        foreach (bool replaced in new[] { false, true })
+        {
+            var wrong = new List<string>();
+            int errors = 0;
+            foreach (var (at, length) in places)
+            {
+                File.Copy(source, path, overwrite: true);
+                File.Delete(elsewhere);
+                var doc = await PdfDocument.OpenAsync(path);
+                using (var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    hold.Lock(at, length);
+                    Compare(await Pages(doc), "while", mayFail: true);
+                    File.Move(path, elsewhere);
+                    if (replaced) Fixtures.WriteLines(path, ["Another version"]);
+                    Compare(await Pages(doc), "moved", mayFail: true);
+                    hold.Unlock(at, length);
+                }
+                Compare(await Pages(doc), "after", mayFail: false);
+                doc.Release();
+
+                void Compare(string?[] now, string when, bool mayFail)
+                {
+                    errors += now.Count(n => n is null);
+                    for (int i = 0; i < whole.Length; i++)
+                        if (now[i] != whole[i] && !(mayFail && now[i] is null)) wrong.Add($"{when} {at}: {(i % 2 == 0 ? "text" : "tile")} of page {i / 2 + 1}{(now[i] is null ? " missing" : "")}");
+                }
+            }
+            p.Check(replaced ? "and so is one with another version in its place" : "a file that has been moved away is read as before, or not at all",
+                wrong.Count == 0 && errors > 0, $"{errors} errors; {wrong.Count} wrong: {string.Join(", ", wrong.Take(4))}");
+        }
+
+        // Text and picture of each page, or null for what could not be read.
+        static async Task<string?[]> Pages(PdfDocument doc)
+        {
+            var all = new string?[doc.PageCount * 2];
+            for (int i = 0; i < doc.PageCount; i++)
+            {
+                try
+                {
+                    var text = await doc.GetPageTextAsync(i);
+                    all[2 * i] = text.Text + string.Join(' ', text.CharBounds); // a font without its descriptor shows only in the places
+                }
+                catch (PdfLoadException ex) when (ex.Problem == PdfLoadProblem.Unreadable) { }
+                try
+                {
+                    using var tile = await doc.RenderAsync(new TileRequest(i, 1, 0, 0, 612, 792), RenderPriority.Visible);
+                    all[2 * i + 1] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(tile!.AsSpan()));
+                }
+                catch (PdfLoadException ex) when (ex.Problem == PdfLoadProblem.Unreadable) { }
+            }
+            return all;
+        }
+    }
+
+    /// <summary>A file cut off in the middle, by an interrupted download for example, is damaged: waiting for it will not help.</summary>
+    public static async Task CutOff(Checks p, string main, string workDir)
+    {
+        string path = Path.Combine(workDir, "cut-off.pdf");
+        byte[] whole = File.ReadAllBytes(main);
+        foreach (int percent in new[] { 5, 30, 60, 90 })
+        {
+            File.WriteAllBytes(path, whole[..(whole.Length * percent / 100)]);
+            PdfLoadException? failure = null;
+            int pages = -1;
+            try
+            {
+                var doc = await PdfDocument.OpenAsync(path);
+                pages = doc.PageCount;
+                for (int i = 0; i < pages && failure is null; i++)
+                    try { await doc.GetPageTextAsync(i); }
+                    catch (PdfLoadException ex) { failure = ex; }
+                doc.Release();
+            }
+            catch (PdfLoadException ex) { failure = ex; }
+            p.Check($"a file with {percent} % of it is damaged, not out of reach", failure is null or { Problem: PdfLoadProblem.Damaged }, $"{pages} pages, {failure?.Problem}: {failure?.Message}");
+        }
+    }
+
+    /// <summary>An expression that takes its full time on every page, over pages that are all at hand.</summary>
+    public static async Task SlowExpression(Checks p, string workDir)
+    {
+        string path = Path.Combine(workDir, "slow-expression.pdf");
+        Fixtures.WriteLines(path, [.. Enumerable.Range(0, 60).Select(i => new[] { "first words " + new string('a', 60) + " and then some more words after them" })]);
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            await foreach (var _ in doc.SearchAsync(new SearchQuery("words"))) { }
+            using var cts = new CancellationTokenSource();
+            var sw = Stopwatch.StartNew();
+            long first = -1;
+            bool stopped = false;
+            try
+            {
+                await foreach (var _ in doc.SearchAsync(new SearchQuery(@"first|(?!z)(?:\w+\s?)+%%%", UseRegex: true), 0, cts.Token))
+                {
+                    first = sw.ElapsedMilliseconds;
+                    cts.Cancel();
+                    sw.Restart();
+                }
+            }
+            catch (OperationCanceledException) { stopped = true; }
+            // 60 pages at a quarter of a second each, were they looked through together.
+            p.Check("a slow expression shows what it finds as it goes", first is >= 0 and < 5000, $"{first} ms");
+            p.Check("and can be stopped", stopped && sw.ElapsedMilliseconds < 5000, $"{sw.ElapsedMilliseconds} ms");
+
+            using var late = new CancellationTokenSource();
+            var search = Task.Run(async () => { await foreach (var _ in doc.SearchAsync(new SearchQuery(@"(?!z)(?:\w+\s?)+%%%", UseRegex: true), 0, late.Token)) { } });
+            await Task.Delay(300);
+            sw.Restart();
+            late.Cancel();
+            try { await search; stopped = false; } catch (OperationCanceledException) { }
+            p.Check("also while it finds nothing", stopped && sw.ElapsedMilliseconds < 5000, $"{sw.ElapsedMilliseconds} ms");
+        }
+        finally { doc.Release(); }
+    }
+
+    /// <summary>Where a link leads is looked up ahead of the tiles still waiting to be drawn: the reader is about to leave them.</summary>
+    public static async Task UrgentFirst(Checks p, string path)
+    {
+        var doc = await PdfDocument.OpenAsync(path);
+        try
+        {
+            var target = (await doc.GetOutlineAsync())[0].Target!.Value;
+            var tiles = new List<Task>();
+            for (int i = 0; i < 24; i++)
+                tiles.Add(doc.RenderAsync(new TileRequest(i % doc.PageCount, 6, 0, 0, 3000, 3000), RenderPriority.Visible).ContinueWith(t => t.Result?.Dispose()));
+            await doc.ResolveAsync(target);
+            int drawn = tiles.Count(t => t.IsCompleted);
+            await doc.GetPageTextAsync(1, RenderPriority.Urgent, cache: false, CancellationToken.None);
+            int then = tiles.Count(t => t.IsCompleted);
+            p.Check("where a link leads does not wait for tiles", drawn < 12 && then < 20, $"{drawn}, {then} of {tiles.Count} drawn");
+            await Task.WhenAll(tiles);
+        }
+        finally { doc.Release(); }
     }
 
     public static async Task SmartJump(Checks p, string path)

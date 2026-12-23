@@ -39,10 +39,13 @@ internal static class T
         return d;
     }
 
-    public static async Task<int> RunAllAsync()
+    /// <summary>Runs every test, or with <c>--shard 2/4</c> the second of every four: several processes then share the waiting.</summary>
+    public static async Task<int> RunAllAsync(string[] args)
     {
         int pass = 0, fail = 0;
-        foreach (var (name, body) in Tests)
+        var (shard, shards) = (1, 1);
+        if (Array.IndexOf(args, "--shard") is >= 0 and var at && args[at + 1].Split('/') is [var i, var n]) (shard, shards) = (int.Parse(i), int.Parse(n));
+        foreach (var (name, body) in Tests.Where((_, index) => index % shards == shard - 1))
         {
             try
             {
@@ -65,17 +68,19 @@ internal sealed class TestFailure(string message) : Exception(message);
 
 internal static class Program
 {
-    private static async Task<int> Main()
+    private static async Task<int> Main(string[] args)
     {
         StoreTests.Register();
         NotesTests.Register();
         RevisionTests.Register();
         HistoryTests.Register();
         FuzzyTests.Register();
+        CommandTests.Register();
+        InterfaceTests.Register();
         VimTests.Register();
         SyncTexTests.Register();
         LaunchTests.Register();
         UpdateTests.Register();
-        return await T.RunAllAsync();
+        return await T.RunAllAsync(args);
     }
 }

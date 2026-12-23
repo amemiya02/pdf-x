@@ -20,9 +20,12 @@ public sealed partial class MainWindow : Window, IShellHost
 {
     private const double CollapsedToggleInset = 52; // room for the sidebar toggle when the sidebar is closed
     private const double OpenToggleInset = 6;
+    private const double RoomForPage = 480; // with less than this left beside it, the sidebar lies over the page
+    private static readonly SizeInt32 Smallest = new(500, 360); // in DIPs: the toolbar and one tab still fit
 
     private readonly Dictionary<DocumentTab, DocumentView> _views = [];
-    private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(2.2) };
+    private readonly DispatcherTimer _toastTimer = new();
+    private readonly Notices _notices = new();
     private RectInt32[] _passthrough = [];
     private double _sidebarWidthOrigin;
     private bool _sidebarShown;
@@ -48,7 +51,7 @@ public sealed partial class MainWindow : Window, IShellHost
 
         Motion.AttachEntrance(Toast, new Vector2(0, 8));
         Motion.AttachEntrance(DropOverlay, Vector2.Zero);
-        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); Toast.Visibility = Visibility.Collapsed; };
+        _toastTimer.Tick += (_, _) => PutNoticeAway();
 
         ViewModel.PropertyChanged += ViewModel_PropertyChanged;
         ViewModel.TabOpened += (_, tab) => AttachView(tab);
@@ -59,21 +62,30 @@ public sealed partial class MainWindow : Window, IShellHost
         // Folders that report no changes (some network shares) are caught here.
         Activated += (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated) ViewModel.ActiveTab?.CheckFile(); };
         Services.Settings.Changed += (_, _) => DispatcherQueue.TryEnqueue(OnSettingsChanged);
-        Services.Saving.KeepsFailing += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) Notify(Strings.SavingKeepsFailing); });
+        Services.Saving.KeepsFailing += (_, _) => DispatcherQueue.TryEnqueue(() => { if (!_closed) NotifyProblem(Strings.SavingKeepsFailing); });
 
-        Sidebar.EditNoteRequested += (_, item) => _ = EditNoteAsync(item);
+        Sidebar.EditNoteRequested += (_, item) => { if (ViewModel.ActiveTab is { } tab) _ = EditNoteAsync(tab, item); };
         Palette.Provider = BuildPaletteRows;
         Palette.Closed += (_, _) => ActiveView?.FocusViewport();
 
         Root.Loaded += (_, _) =>
         {
-            UpdateCaptionInset();
+            Root.XamlRoot.Changed += (_, _) => LimitSize(Scale); // moved to a screen with another scale, perhaps
+            UpdateCompact();
+            UpdateTitleBar();
             UpdateSidebar(animate: false);
             UpdatePassthrough();
+            _ready.TrySetResult();
         };
-        Root.SizeChanged += (_, _) => { UpdateCaptionInset(); UpdatePassthrough(); };
+        Root.SizeChanged += (_, _) =>
+        {
+            UpdateCompact();
+            UpdateTitleBar();
+            UpdatePassthrough();
+        };
         Root.LayoutUpdated += (_, _) => UpdatePassthrough();
         Root.ActualThemeChanged += (_, _) => OnSettingsChanged();
+        InitializeCommands();
         InitializeInput();
         InitializeUpdates();
         InitializeOutput();
@@ -113,51 +125,96 @@ public sealed partial class MainWindow : Window, IShellHost
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock
         {
-            Text = previousWasWrong ? Strings.PasswordWrong : fileName,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = Resource.Brush(previousWasWrong ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush"),
+            Text = previousWasWrong ? Strings.PasswordWrong : fileName, TextWrapping = TextWrapping.Wrap,
+            Style = Resource.Style(previousWasWrong ? "ProblemText" : "SecondaryText"),
         });
         panel.Children.Add(box);
         var dialog = NewDialog(Strings.PasswordTitle, panel, Strings.Unlock, Strings.Cancel);
         dialog.Opened += (_, _) => box.Focus(FocusState.Programmatic);
-        box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; dialog.Hide(); _passwordAccepted = true; } };
-        _passwordAccepted = false;
-        var result = await ShowAsync(dialog);
-        return result == ContentDialogResult.Primary || _passwordAccepted ? box.Password : null;
+        bool entered = false;
+        box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = entered = true; dialog.Hide(); } };
+        return await ShowAsync(dialog) == ContentDialogResult.Primary || entered ? box.Password : null;
     }
 
-    private bool _passwordAccepted;
-
-    public void Notify(string message)
+    public void Notify(string message, string? action = null, Action? run = null)
     {
-        ToastText.Text = message;
+        _notices.Tell(message, action, run);
+        ShowNotice();
+    }
+
+    public void NotifyProblem(string message)
+    {
+        _notices.Fail(message);
+        ShowNotice();
+    }
+
+    private void ShowNotice()
+    {
+        _toastTimer.Stop();
+        if (_notices.Shown is not { } notice)
+        {
+            Toast.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ToastText.Text = notice.Message;
+        ToastAction.Content = notice.Action;
+        ToastIcon.Visibility = ToastClose.Visibility = notice.IsFailure ? Visibility.Visible : Visibility.Collapsed;
+        ToastAction.Visibility = notice.Action is not null ? Visibility.Visible : Visibility.Collapsed;
+        Toast.Margin = Toast.Margin with { Bottom = JobCard.Visibility == Visibility.Visible ? 120 : 64 };
         Toast.Visibility = Visibility.Visible;
         Announce(ToastText);
-        _toastTimer.Stop();
-        _toastTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(message.Length * (Strings.IsChinese ? 0.12 : 0.05), 2.2, 7)); // long enough to read
+        if (notice.IsFailure) return;
+        // Long enough to read, and to reach the button.
+        _toastTimer.Interval = TimeSpan.FromSeconds(Math.Clamp(notice.Message.Length * (Strings.IsChinese ? 0.12 : 0.05), notice.Action is null ? 2.2 : 6, 7));
         _toastTimer.Start();
+    }
+
+    private void PutNoticeAway()
+    {
+        _notices.PutAway();
+        ShowNotice();
+    }
+
+    private void ToastAction_Click(object sender, RoutedEventArgs e)
+    {
+        var run = _notices.Shown?.Run;
+        PutNoticeAway();
+        run?.Invoke();
+        ActiveView?.FocusViewport();
+    }
+
+    private void ToastClose_Click(object sender, RoutedEventArgs e)
+    {
+        PutNoticeAway();
+        ActiveView?.FocusViewport();
     }
 
     /// <summary>Has a screen reader read a text that appeared by itself.</summary>
     private static void Announce(TextBlock text) =>
         FrameworkElementAutomationPeer.CreatePeerForElement(text)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
 
-    public void ShowFind(string? seed) => ActiveView?.ShowFind(seed);
+    private void ShowFind(string? seed) => ActiveView?.ShowFind(seed);
 
     // WinUI allows one ContentDialog per window; a second ShowAsync throws. Dialogs take turns.
     private readonly SemaphoreSlim _dialogGate = new(1, 1);
+    private readonly TaskCompletionSource _ready = new();
 
     private async Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         await _dialogGate.WaitAsync();
-        try { return await dialog.ShowAsync(); }
+        try
+        {
+            // A protected file named on the command line is read before the window has any content to show a dialog on.
+            await _ready.Task;
+            dialog.XamlRoot = Root.XamlRoot;
+            dialog.RequestedTheme = Root.ActualTheme;
+            return await dialog.ShowAsync();
+        }
         finally { _dialogGate.Release(); }
     }
 
-    private ContentDialog NewDialog(string title, object content, string? primary, string close) => new()
+    private static ContentDialog NewDialog(string title, object content, string? primary, string close) => new()
     {
-        XamlRoot = Root.XamlRoot,
-        RequestedTheme = Root.ActualTheme,
         Title = title,
         Content = content,
         PrimaryButtonText = primary ?? "",
@@ -192,11 +249,19 @@ public sealed partial class MainWindow : Window, IShellHost
         foreach (var portal in _portals) portal.Card.Appearance = ViewModel.EffectiveAppearance;
     }
 
-    private void UpdateCaptionInset()
+    private void UpdateCompact() => ViewModel.IsCompact = Root.ActualWidth - ViewModel.SidebarWidth < RoomForPage;
+
+    /// <summary>Makes room for the window's own buttons, and leaves out what a narrow window has no room for.</summary>
+    private void UpdateTitleBar()
     {
         // RightInset is in physical pixels; XAML wants DIPs.
-        double inset = AppWindow.TitleBar.RightInset / Scale;
-        CaptionInset.Width = new GridLength(_fullScreen ? 8 : Math.Max(inset, 8) + 4);
+        CaptionInset.Width = new GridLength(_fullScreen ? 8 : Math.Max(AppWindow.TitleBar.RightInset / Scale, 8) + 4);
+
+        double width = Root.ActualWidth - (_sidebarShown && !ViewModel.IsCompact ? ViewModel.SidebarWidth : 0);
+        ZoomOutButton.Visibility = ZoomInButton.Visibility = width >= 760 ? Visibility.Visible : Visibility.Collapsed;
+        ZoomButton.Visibility = ZoomDivider.Visibility = width >= 640 ? Visibility.Visible : Visibility.Collapsed;
+        PageCount.Visibility = width >= 560 ? Visibility.Visible : Visibility.Collapsed;
+        NewTabButton.Visibility = ViewModel.HasDocument && width >= 560 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -210,9 +275,12 @@ public sealed partial class MainWindow : Window, IShellHost
         var rects = new List<RectInt32>(6);
         Add(SidebarToggle);
         Add(TabStrip);
+        Add(TabsButton);
         Add(NewTabButton);
         Add(TitleControls);
         if (_sidebarShown) Add(Sidebar.PanelSwitcherElement);
+        if (SidebarScrim.Visibility == Visibility.Visible) // a click anywhere but on the window's own buttons puts the sidebar away
+            rects.Add(new RectInt32(0, 0, (int)((Root.ActualWidth - CaptionInset.Width.Value) * scale), (int)(TitleRow.ActualHeight * scale)));
 
         bool same = rects.Count == _passthrough.Length;
         for (int i = 0; same && i < rects.Count; i++) same = rects[i].Equals(_passthrough[i]);
@@ -255,51 +323,70 @@ public sealed partial class MainWindow : Window, IShellHost
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ShellViewModel.IsSidebarOpen) or nameof(ShellViewModel.HasDocument))
-            UpdateSidebar(animate: true);
+        switch (e.PropertyName)
+        {
+            case nameof(ShellViewModel.IsSidebarOpen) or nameof(ShellViewModel.HasDocument):
+                UpdateSidebar(animate: true);
+                UpdateTitleBar();
+                // It has covered the page, which has the keyboard again now, unless that has moved on already.
+                if (ViewModel is { IsCompact: true, IsSidebarOpen: false } && !IsTextInputFocused) ActiveView?.FocusViewport();
+                break;
+            case nameof(ShellViewModel.IsCompact): UpdateSidebar(animate: false); break;
+            case nameof(ShellViewModel.PageName) or nameof(ShellViewModel.PageTotal): ShowPageName(); break;
+        }
     }
 
     private void UpdateSidebar(bool animate)
     {
         bool show = ViewModel.IsSidebarOpen && ViewModel.HasDocument && !_fullScreen;
+        bool over = ViewModel.IsCompact;
+        double closedInset = ViewModel.HasDocument ? CollapsedToggleInset : 12;
         if (show == _sidebarShown && animate)
         {
             // Nothing to animate, but the title row still has to make room for the sidebar toggle
             // when the first document opens with the sidebar closed.
-            if (!show) ToggleInset.Width = new GridLength(ViewModel.HasDocument ? CollapsedToggleInset : 12);
+            if (!show) ToggleInset.Width = new GridLength(closedInset);
             return;
         }
         _sidebarShown = show;
         int run = ++_sidebarRun; // a newer toggle supersedes an animation still in flight
 
-        double width = ViewModel.SidebarWidth;
-        double from = SidebarColumn.ActualWidth;
-        double to = show ? width : 0;
+        double width = over ? Math.Min(ViewModel.SidebarWidth, Root.ActualWidth - 64) : ViewModel.SidebarWidth;
+        double from = over ? (Sidebar.Visibility == Visibility.Visible ? width + _sidebarSlide.X : 0) : SidebarColumn.ActualWidth;
         Sidebar.Width = width;
-        Sidebar.HorizontalAlignment = HorizontalAlignment.Right; // slides with the seam instead of squashing
+        Sidebar.RenderTransform = _sidebarSlide;
+        Sidebar.HorizontalAlignment = over ? HorizontalAlignment.Left : HorizontalAlignment.Right; // slides with the seam instead of squashing
+        Grid.SetColumnSpan(Sidebar, over ? 2 : 1);
         if (show) Sidebar.Visibility = Visibility.Visible;
-        SidebarSizer.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        SidebarSizer.Visibility = show && !over ? Visibility.Visible : Visibility.Collapsed;
+        SidebarScrim.Visibility = show && over ? Visibility.Visible : Visibility.Collapsed;
 
-        void Apply(double w)
+        void Apply(double shown)
         {
             if (run != _sidebarRun) return;
-            SidebarColumn.Width = new GridLength(Math.Max(0, w));
-            double t = width <= 0 ? 0 : Math.Clamp(w / width, 0, 1);
-            SetDeskSeam(w > 0.5);
-            double baseInset = ViewModel.HasDocument ? CollapsedToggleInset : 12;
-            ToggleInset.Width = new GridLength(baseInset + (OpenToggleInset - baseInset) * t);
+            double beside = over ? 0 : Math.Max(0, shown);
+            SidebarColumn.Width = new GridLength(beside);
+            _sidebarSlide.X = over ? shown - width : 0;
+            SetDeskSeam(beside > 0.5);
+            double t = width <= 0 ? 0 : Math.Clamp(beside / width, 0, 1);
+            ToggleInset.Width = new GridLength(closedInset + (OpenToggleInset - closedInset) * t);
         }
 
         void Done()
         {
             if (run != _sidebarRun) return;
             if (!_sidebarShown) Sidebar.Visibility = Visibility.Collapsed;
+            UpdateTitleBar();
             UpdateTabWidth();
         }
 
-        if (animate) Motion.Tween(from, to, Apply, Done);
-        else { Apply(to); Done(); }
+        if (animate) Motion.Tween(from, show ? width : 0, Apply, Done);
+        else { Apply(show ? width : 0); Done(); }
     }
+
+    private readonly Microsoft.UI.Xaml.Media.TranslateTransform _sidebarSlide = new();
+
+    private void SidebarScrim_Tapped(object sender, TappedRoutedEventArgs e) => ViewModel.LeaveSidebar();
 
     /// <summary>With the sidebar open the desk has a left edge and a rounded corner; alone it is a plain sheet.</summary>
     private void SetDeskSeam(bool seam)
@@ -307,7 +394,7 @@ public sealed partial class MainWindow : Window, IShellHost
         if (_deskSeam == seam && _deskSeamFullScreen == _fullScreen) return;
         _deskSeam = seam;
         _deskSeamFullScreen = _fullScreen;
-        Desk.CornerRadius = new CornerRadius(seam ? 8 : 0, 0, 0, 0);
+        Desk.CornerRadius = seam ? new CornerRadius(((CornerRadius)Application.Current.Resources["RadiusCard"]).TopLeft, 0, 0, 0) : default;
         Desk.BorderThickness = new Thickness(seam ? 1 : 0, _fullScreen ? 0 : 1, 0, 0);
     }
 
@@ -318,7 +405,7 @@ public sealed partial class MainWindow : Window, IShellHost
     {
         if (_sidebarWidthOrigin == 0) _sidebarWidthOrigin = ViewModel.SidebarWidth;
         double width = Math.Clamp(_sidebarWidthOrigin + delta.X, AppSettings.MinSidebarWidth,
-            Math.Min(AppSettings.MaxSidebarWidth, Root.ActualWidth * 0.5));
+            Math.Clamp(Root.ActualWidth - RoomForPage, AppSettings.MinSidebarWidth, AppSettings.MaxSidebarWidth));
         ViewModel.SidebarWidth = width;
         Sidebar.Width = width;
         SidebarColumn.Width = new GridLength(width);
@@ -328,20 +415,40 @@ public sealed partial class MainWindow : Window, IShellHost
     {
         _sidebarWidthOrigin = 0;
         Services.Settings.Update(s => s.SidebarWidth = ViewModel.SidebarWidth);
+        UpdateTitleBar();
         UpdateTabWidth();
     }
 
     // ───────────────────────── tabs ─────────────────────────
 
-    private void TabArea_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTabWidth();
+    private void TitleRow_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateTabWidth();
 
+    /// <summary>Tabs shrink to share the strip, but not beyond a legible name: from there on the strip scrolls.</summary>
     private void UpdateTabWidth()
     {
+        const double smallest = 96, largest = 208, gap = 4, button = 32;
         int count = ViewModel.Tabs.Count;
         if (count == 0) return;
-        double available = TabArea.ActualWidth - 34 /* new-tab button */ - 24 /* always leave a strip to drag */;
-        ViewModel.TabWidth = Math.Clamp(Math.Floor(available / count) - 4, 56, 208);
+        // Worked out from what is around the tabs. Their own area is no measure: it grows with them when there is too little room.
+        double available = TitleRow.ActualWidth - ToggleInset.Width.Value - TitleControls.ActualWidth - CaptionInset.Width.Value
+            - (NewTabButton.Visibility == Visibility.Visible ? button : 0) - 24 /* always leave a strip to drag */;
+        bool overflows = available / count - gap < smallest;
+        TabsButton.Visibility = overflows ? Visibility.Visible : Visibility.Collapsed;
+        if (overflows)
+        {
+            available = Math.Max(0, available - button /* for the list of all of them */);
+            count = Math.Max(1, (int)(available / (smallest + gap))); // as many as fit, none cut in half
+        }
+        double each = Math.Clamp(Math.Floor(available / count), 0, largest + gap);
+        TabStrip.MaxWidth = each * ViewModel.Tabs.Count > available ? each * count : Math.Max(0, available);
+        ViewModel.TabWidth = Math.Max(0, each - gap);
+        KeepActiveTabInSight();
     }
+
+    private void KeepActiveTabInSight() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+    {
+        if (!_closed && TabsButton.Visibility == Visibility.Visible && ViewModel.ActiveTab is { } tab) TabStrip.ScrollIntoView(tab);
+    });
 
     [DynamicWindowsRuntimeCast(typeof(FrameworkElement))]
     private static DocumentTab? TabOf(object sender) => (sender as FrameworkElement)?.DataContext as DocumentTab;
@@ -364,24 +471,22 @@ public sealed partial class MainWindow : Window, IShellHost
     {
         if (ContextItem.Find<DocumentTab>(args) is not { } tab) return;
         var menu = new MenuFlyout();
-        AddItem(menu.Items, Strings.CloseTab, () => _ = CloseTabAsync(tab), "Ctrl+W");
-        AddItem(menu.Items, Strings.CloseOtherTabs, () => _ = CloseOtherTabsAsync(tab)).IsEnabled = ViewModel.Tabs.Count > 1;
-        AddItem(menu.Items, Strings.ReopenClosedTab, () => _ = ViewModel.ReopenClosedTabAsync(), "Ctrl+Shift+T").IsEnabled = ViewModel.HasClosedTabs;
-        menu.Items.Add(new MenuFlyoutSeparator());
-        AddItem(menu.Items, Strings.ShowInExplorer, () => RevealInExplorer(tab.FilePath));
-        AddItem(menu.Items, Strings.CopyPath, () => CopyText(tab.FilePath, Strings.CopiedPath));
+        menu.Items.Add(Strings.CloseTab, "\uE8BB", () => _ = CloseTabAsync(tab));
+        menu.Items.Add(Strings.CloseOtherTabs, "", () => _ = CloseOtherTabsAsync(tab)).IsEnabled = ViewModel.Tabs.Count > 1;
+        menu.Items.Add(Commands["tab.reopen"]);
+        menu.Items.AddSeparator();
+        menu.Items.Add(Strings.ShowInExplorer, "\uE838", () => RevealInExplorer(tab.FilePath));
+        menu.Items.Add(Strings.CopyPath, "\uE8C8", () => ViewModel.CopyPath(tab.FilePath));
         ContextItem.Show(menu, args);
     }
 
     private void AttachView(DocumentTab tab)
     {
-        var view = new DocumentView(tab) { Visibility = Visibility.Collapsed };
+        var view = new DocumentView(tab, Commands) { Visibility = Visibility.Collapsed, ShowsPageWhileMoving = _fullScreen };
         view.PortalRequested += (_, request) => ShowPortal(request);
         view.PortalHoverEnded += (_, _) => SchedulePortalDismiss();
         view.Interacted += (_, _) => DismissHoverPortals();
-        view.NoteRequested += (_, item) => _ = EditNoteAsync(item);
-        view.PaletteRequested += (_, seed) => Palette.Show(seed);
-        view.CopyAsParagraphRequested += (_, _) => CopyAsParagraph();
+        view.NoteRequested += (_, item) => _ = EditNoteAsync(tab, item);
         view.InverseSearchRequested += (_, e) => _ = InverseSearchAsync(tab, e.PageIndex, e.Point);
         tab.ViewStateChanged += (_, _) => QueueSessionSave();
         tab.LayoutChanged += (_, _) => QueueSessionSave();
@@ -421,6 +526,7 @@ public sealed partial class MainWindow : Window, IShellHost
         foreach (var (tab, view) in _views) view.Visibility = ReferenceEquals(tab, active) ? Visibility.Visible : Visibility.Collapsed;
         UpdateWindowTitle();
         SyncPortalVisibility();
+        KeepActiveTabInSight();
         _vim.Reset();
         QueueSessionSave();
         active?.CheckFile();
@@ -506,9 +612,12 @@ public sealed partial class MainWindow : Window, IShellHost
     private void RestorePlacement()
     {
         var p = _placement = Services.Session.Load().Window;
-        if (p.Width < 480 || p.Height < 320)
+        double scale = NativeMethods.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        LimitSize(scale);
+        if (p.Width <= 0 || p.Height <= 0)
         {
-            AppWindow.Resize(new SizeInt32(1280, 860));
+            var screen = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+            AppWindow.Resize(new SizeInt32(Math.Min((int)(1200 * scale), screen.Width * 9 / 10), Math.Min((int)(860 * scale), screen.Height * 9 / 10)));
             return;
         }
         var area = DisplayArea.GetFromRect(new RectInt32(p.X, p.Y, p.Width, p.Height), DisplayAreaFallback.Nearest).WorkArea;
@@ -516,6 +625,14 @@ public sealed partial class MainWindow : Window, IShellHost
         int x = Math.Clamp(p.X, area.X, area.X + area.Width - w), y = Math.Clamp(p.Y, area.Y, area.Y + area.Height - h);
         AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
         if (p.IsMaximized) Overlapped?.Maximize();
+    }
+
+    /// <summary>Keeps the window from getting smaller than what fits, which is so many pixels on this screen.</summary>
+    private void LimitSize(double scale)
+    {
+        if (_closed || Overlapped is not { } window) return;
+        window.PreferredMinimumWidth = (int)(Smallest.Width * scale);
+        window.PreferredMinimumHeight = (int)(Smallest.Height * scale);
     }
 
     private WindowPlacement CapturePlacement()
@@ -560,4 +677,7 @@ internal static partial class NativeMethods
     [System.Runtime.InteropServices.LibraryImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     internal static partial bool SetForegroundWindow(nint hWnd);
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    internal static partial uint GetDpiForWindow(nint hWnd);
 }

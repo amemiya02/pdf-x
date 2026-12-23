@@ -35,7 +35,7 @@ internal sealed class UiaMark(UiaDocument document, int page, int number, int st
     }
 
     // Asked for each time: a page can get its printed name after this was made.
-    private string Target => link?.Destination is { } d ? document.Strings.PageName(d.PageIndex) : link?.Uri ?? "";
+    private string Target => link?.TargetPage is { } leadsTo ? document.Strings.PageName(leadsTo) : link?.Uri ?? "";
 
     protected override nint Neighbour(int direction) => Uia.Pointer<IRawElementProviderFragment>(direction switch
     {

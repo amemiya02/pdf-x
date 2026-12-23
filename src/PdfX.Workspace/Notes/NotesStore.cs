@@ -178,6 +178,30 @@ public sealed partial class NotesStore
     }
 
     /// <summary>
+    /// Makes a change of the <see cref="HighlightHistory"/> and returns it as it was made. Only the colour or note that the
+    /// change is about is written, and what is removed is what is stored now: the rest may have been edited in another tab or
+    /// window since. Null when the highlight is gone, or there already.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The document was not loaded.</exception>
+    public HighlightChange? Make(string documentId, HighlightChange change, string? filePath = null)
+    {
+        if (change is { Before: { } from, After: { } to })
+        {
+            Highlight? was = null;
+            var stored = UpdateHighlight(documentId, to.Id, h => (was = h) with
+            {
+                Color = from.Color == to.Color ? h.Color : to.Color,
+                Note = from.Note == to.Note ? h.Note : to.Note,
+            }, filePath);
+            return stored is null ? null : new HighlightChange(was, stored);
+        }
+        var known = TryGetLoaded(documentId)?.Highlights.Find(h => h.Id == change.Id);
+        if (change.After is { } added)
+            return known is null ? new HighlightChange(null, AddHighlight(documentId, added, filePath)) : null;
+        return known is not null && RemoveHighlight(documentId, known.Id, filePath) ? new HighlightChange(known, null) : null;
+    }
+
+    /// <summary>
     /// Edits a highlight: <paramref name="edit"/> gets the version stored now, which may have been changed by another tab or
     /// window since the caller last saw it, and returns it with nothing but the wanted fields changed, for example
     /// <c>h => h with { Note = "…" }</c>. It is called inside the lock of the store. Returns the new version, or null if the id is unknown.

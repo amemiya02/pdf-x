@@ -20,6 +20,7 @@ public sealed partial class PdfViewport
 
     private readonly Dictionary<int, List<ViewportHighlight>> _highlightsByPage = [];
     private readonly Dictionary<int, List<SearchHit>> _hitsByPage = [];
+    private readonly Dictionary<int, IReadOnlyList<PdfRect>[]> _hitRects = []; // where on the page those of a page are, from its text
     private SearchHit? _activeHit;
     private CanvasTextFormat? _hintFormat;
 
@@ -49,6 +50,7 @@ public sealed partial class PdfViewport
     public void SetSearchHits(IReadOnlyList<SearchHit> hits, int activeIndex)
     {
         _hitsByPage.Clear();
+        _hitRects.Clear();
         _activeHit = null;
         if (hits != null)
         {
@@ -61,6 +63,14 @@ public sealed partial class PdfViewport
             if (activeIndex >= 0 && activeIndex < hits.Count) _activeHit = hits[activeIndex];
         }
         _canvas.Invalidate();
+    }
+
+    /// <summary>Where the hits of a page are. Null until its text is there; it is on its way for every page in view.</summary>
+    private IReadOnlyList<PdfRect>[]? RectsOf(int page, List<SearchHit> hits)
+    {
+        if (_hitRects.TryGetValue(page, out var known)) return known;
+        if (!_pages.TryGetValue(page, out var info) || info.Text is not { } text) return null;
+        return _hitRects[page] = [.. hits.Select(h => text.GetRangeRects(h.CharIndex, h.Length))];
     }
 
     public void Flash(int pageIndex, PdfRect rect)
@@ -169,12 +179,12 @@ public sealed partial class PdfViewport
         }
 
         // Search hits.
-        if (_hitsByPage.TryGetValue(p, out var hits))
+        if (_hitsByPage.TryGetValue(p, out var hits) && RectsOf(p, hits) is { } places)
         {
-            foreach (var hit in hits)
+            for (int i = 0; i < places.Length; i++)
             {
-                bool active = ReferenceEquals(hit, _activeHit);
-                foreach (var r in hit.Rects)
+                bool active = ReferenceEquals(hits[i], _activeHit);
+                foreach (var r in places[i])
                 {
                     var cr = PageRectToContent(p, r);
                     ds.FillRectangle(cr, active ? ActiveHitColor : HitColor);

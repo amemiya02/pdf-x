@@ -36,19 +36,8 @@ public sealed partial class PdfDocument
     public Task<IReadOnlyList<FormField>> GetFormFieldsAsync(int pageIndex, CancellationToken ct = default)
     {
         ValidatePage(pageIndex);
-        if (ct.IsCancellationRequested)
-            return Task.FromCanceled<IReadOnlyList<FormField>>(ct);
-        if (_fields.TryGet(pageIndex, out var cached))
-            return Task.FromResult(cached);
-        return RunAsync(native =>
-        {
-            if (!_fields.TryGet(pageIndex, out var fields))
-            {
-                fields = native.ReadFormFields(pageIndex);
-                _fields.Add(pageIndex, fields);
-            }
-            return fields;
-        }, MetadataPriority, ct);
+        return OnceAsync(() => _fields.TryGet(pageIndex, out var known) ? known : null, native => native.ReadFormFields(pageIndex),
+            fields => _fields.Add(pageIndex, fields), MetadataPriority, ct);
     }
 
     /// <summary>Most characters a text field takes, or 0 for no limit.</summary>
@@ -88,9 +77,20 @@ public sealed partial class PdfDocument
     {
         ValidatePage(entry.PageIndex);
         // Ahead of everything else, so that tiles asked for from now on already show the entry.
-        var changed = await RunAsync(native =>
+        var changed = await PdfiumRequest<IReadOnlyList<FormArea>>.Run(() =>
         {
-            var areas = native.Fill(entry);
+            IReadOnlyList<FormArea>? areas = null;
+            try
+            {
+                Native.Read(native => native.ReadFormFields(entry.PageIndex));
+                var native = Native;
+                areas = native.Fill(entry);
+                if (native.IsSpoilt) areas = null;
+            }
+            catch (PdfLoadException ex) when (ex.Problem == PdfLoadProblem.Unreadable) { _native?.GiveUp(); }
+            // The file is out of reach, but not what the reader has entered. It is filled in when the document is opened anew,
+            // and until then nobody can say where it will show.
+            areas ??= [.. _sizes.Select((size, page) => new FormArea(page, new PdfRect(0, 0, size.Width, size.Height)))];
             if (areas.Count > 0)
             {
                 // Text and selections say all there is to say about a field; presses build on each other.
@@ -101,16 +101,9 @@ public sealed partial class PdfDocument
                 _fields.Clear();
             }
             return areas;
-        }, PdfiumThread.ControlPriority, CancellationToken.None);
+        }, PdfiumThread.ControlPriority, lifo: false, CancellationToken.None, _lifetime.Token);
         if (changed.Count > 0)
             FormChanged?.Invoke(changed);
         return changed.Count > 0;
-    }
-
-    /// <summary>Carries what was filled in over to a private instance. PDFium thread only.</summary>
-    private void FillIn(NativeDocument other)
-    {
-        foreach (var entry in _entries)
-            other.Fill(entry);
     }
 }

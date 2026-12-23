@@ -49,8 +49,7 @@ public sealed partial class MainWindow
                 ViewModel.ActiveTab = tab; // to see what the question is about
                 if (IsPresenting) EndPresentation();
 
-                var body = new TextBlock { Text = string.Format(Strings.UnsavedEntriesFormat, tab.Title), TextWrapping = TextWrapping.Wrap, Width = 380 };
-                var dialog = NewDialog(Strings.UnsavedEntriesTitle, body, Strings.SaveCopy, Strings.Cancel);
+                var dialog = NewDialog(Strings.UnsavedEntriesTitle, Paragraph(string.Format(Strings.UnsavedEntriesFormat, tab.Title)), Strings.SaveCopy, Strings.Cancel);
                 dialog.SecondaryButtonText = Strings.DontSave;
                 switch (await ShowAsync(dialog))
                 {
@@ -83,8 +82,7 @@ public sealed partial class MainWindow
     public async Task<bool?> AskToReloadAsync(DocumentTab tab)
     {
         if (_closed || _askingAboutEntries || IsPresenting || !ReferenceEquals(tab, ViewModel.ActiveTab)) return null;
-        var body = new TextBlock { Text = string.Format(Strings.ReloadEntriesFormat, tab.Title), TextWrapping = TextWrapping.Wrap, Width = 380 };
-        var dialog = NewDialog(Strings.ReloadEntriesTitle, body, Strings.Reload, Strings.KeepEntries);
+        var dialog = NewDialog(Strings.ReloadEntriesTitle, Paragraph(string.Format(Strings.ReloadEntriesFormat, tab.Title)), Strings.Reload, Strings.KeepEntries);
         dialog.DefaultButton = ContentDialogButton.Close;
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }

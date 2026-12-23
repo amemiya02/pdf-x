@@ -25,7 +25,7 @@ public sealed partial class PdfViewport
         public readonly double Distance = distance;
     }
 
-    private readonly record struct Completion(TileKey Key, CanvasBitmap? Bitmap, int Generation, int Entries, CancellationTokenSource Cts, bool Failed);
+    private readonly record struct Completion(TileKey Key, CanvasBitmap? Bitmap, int Generation, int Entries, CancellationTokenSource Cts, Exception? Failure);
 
     private static readonly Comparison<Want> WantOrder = static (a, b) =>
     {
@@ -82,9 +82,15 @@ public sealed partial class PdfViewport
                 for (int tx = tx0; tx <= tx1; tx++)
                 {
                     var key = new TileKey(doc, p, _rotation, _scaleKey, tx, ty);
-                    if (TileCache.IsCurrent(key) || _failed.Contains(key)) continue;
+                    if (TileCache.IsCurrent(key)) continue;
                     var r = TileDipRect(left, top, tx, ty, wpx, hpx, pxPerDip);
                     bool visible = r.Right > vis.X && r.X < vis.Right && r.Bottom > vis.Y && r.Y < vis.Bottom;
+                    if (_failed.Contains(key))
+                    {
+                        // Out of reach it is still to come. Damaged, it never will.
+                        visibleMissing |= visible && _pages.TryGetValue(p, out var info) && info.IsOutOfReach;
+                        continue;
+                    }
                     if (visible) visibleMissing = true;
                     else if (++prefetch > MaxPrefetchTiles) continue;
                     double dx = r.X + r.Width * 0.5 - cx, dy = r.Y + r.Height * 0.5 - cy;
@@ -179,7 +185,7 @@ public sealed partial class PdfViewport
         RenderPriority priority, CancellationTokenSource cts, int gen, int devGen, int entries)
     {
         CanvasBitmap? bitmap = null;
-        bool failed = false;
+        Exception? failure = null;
         RenderedTile? tile = null;
         try
         {
@@ -188,15 +194,15 @@ public sealed partial class PdfViewport
                 bitmap = CreateBitmap(device, tile);
         }
         catch (OperationCanceledException) { }
-        catch (Exception)
+        catch (Exception ex)
         {
-            failed = !cts.IsCancellationRequested;
+            if (!cts.IsCancellationRequested) failure = ex;
         }
         finally
         {
             try { tile?.Dispose(); } catch { }
         }
-        _completions.Enqueue(new Completion(key, bitmap, gen * 65536 + devGen, entries, cts, failed));
+        _completions.Enqueue(new Completion(key, bitmap, gen * 65536 + devGen, entries, cts, failure));
         if (Interlocked.Exchange(ref _drainQueued, 1) == 0)
         {
             if (!_dq.TryEnqueue(DispatcherQueuePriority.Normal, DrainCompletions))
@@ -251,7 +257,11 @@ public sealed partial class PdfViewport
             if (_pending.TryGetValue(c.Key, out var cts) && ReferenceEquals(cts, c.Cts)) _pending.Remove(c.Key);
             c.Cts.Dispose();
             bool current = !_closed && c.Generation == _gen * 65536 + _deviceGen;
-            if (c.Failed && current) _failed.Add(c.Key);
+            if (c.Failure is not null && current)
+            {
+                _failed.Add(c.Key);
+                if (IsOutOfReach(c.Failure)) AskAgainLater(_pages.GetValueOrDefault(c.Key.Page));
+            }
             if (c.Bitmap == null) continue;
             if (!current || IsOutdated(c.Key, c.Entries)) { c.Bitmap.Dispose(); continue; }
             if (TileCache.Add(c.Key, c.Bitmap))
@@ -264,6 +274,50 @@ public sealed partial class PdfViewport
         if (uploaded > 0 && (_heldTiles.Count > 0 || _leaving.Count > 0)) UpdateTiles(); // may have been the last one waited for
         if (!_completions.IsEmpty && Interlocked.Exchange(ref _drainQueued, 1) == 0)
             _dq.TryEnqueue(DispatcherQueuePriority.Low, DrainCompletions);
+    }
+
+    // ───────────────────────────── a file out of reach ─────────────────────────────
+
+    /// <summary>The drive is gone, or the file is being written this very moment. Unlike a damaged page, it may be there again soon.</summary>
+    private static bool IsOutOfReach(Exception failure) => failure is PdfLoadException { Problem: PdfLoadProblem.Unreadable };
+
+    private DispatcherQueueTimer? _reachTimer;
+    private int _reachWait;       // seconds
+    private long _reachAskedLast; // Environment.TickCount64; 0 when nothing has been out of reach for this document
+
+    /// <summary>
+    /// Asks once more in a moment for what is in view and missing; and again after that for as long as it fails, less and
+    /// less often: a bad spot on a disk may stay unreadable, and every try can hold up all other documents.
+    /// </summary>
+    private void AskAgainLater(PageInfo? page = null)
+    {
+        if (_closed) return;
+        if (page is not null) page.IsOutOfReach = true;
+        if (_reachTimer is null)
+        {
+            _reachTimer = _dq.CreateTimer();
+            _reachTimer.IsRepeating = false;
+            _reachTimer.Tick += (_, _) => AskAgain();
+        }
+        if (_reachTimer.IsRunning) return;
+        bool isAnother = _reachAskedLast == 0 || Environment.TickCount64 - _reachAskedLast > 300_000; // than the last time
+        _reachWait = isAnother ? 2 : Math.Min(_reachWait * 2, 30);
+        _reachTimer.Interval = TimeSpan.FromSeconds(_reachWait);
+        _reachTimer.Start();
+    }
+
+    private void AskAgain()
+    {
+        if (_closed) return;
+        _reachAskedLast = Environment.TickCount64;
+        _failed.Clear();
+        foreach (var info in _pages.Values) info.IsOutOfReach = false;
+        if (_supportOutOfReach && _doc is { } doc)
+        {
+            _supportOutOfReach = false;
+            _ = LoadSupportAsync(doc, _gen);
+        }
+        UpdateTiles();
     }
 
     private Rect DirtyRectFor(in TileKey key)

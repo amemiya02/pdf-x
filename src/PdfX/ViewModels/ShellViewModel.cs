@@ -1,9 +1,9 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using PdfX.Core;
 using PdfX.Viewer;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace PdfX.ViewModels;
 
@@ -12,10 +12,12 @@ public interface IShellHost
 {
     Task<IReadOnlyList<string>> PickPdfFilesAsync();
     Task<string?> AskPasswordAsync(string fileName, bool previousWasWrong);
-    void Notify(string message);
+    /// <param name="action">Something to offer with the message, e.g. "Undo", which does <paramref name="run"/>.</param>
+    void Notify(string message, string? action = null, Action? run = null);
+    /// <summary>Says what went wrong. Stays until it is put away.</summary>
+    void NotifyProblem(string message);
     /// <summary>Whether a newer version of the file is worth losing what was filled in. Null when it cannot be asked now.</summary>
     Task<bool?> AskToReloadAsync(DocumentTab tab);
-    void ShowFind(string? seed);
     bool IsDarkTheme { get; }
 }
 
@@ -33,7 +35,7 @@ public sealed partial class ShellViewModel : ObservableObject
         var s = Services.Settings.Current;
         IsSidebarOpen = s.SidebarOpen;
         SidebarWidth = s.SidebarWidth;
-        Panel = s.SidebarPanel == SidebarPanel.Search ? SidebarPanel.Thumbnails : s.SidebarPanel;
+        Panel = _chosenPanel = s.SidebarPanel;
         Tabs.CollectionChanged += (_, _) =>
         {
             HasDocument = Tabs.Count > 0;
@@ -59,10 +61,20 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] public partial bool HasRecent { get; set; }
     [ObservableProperty] public partial double TabWidth { get; set; } = 180;
     [ObservableProperty] public partial string ZoomLabel { get; set; } = "100%";
+    /// <summary>What the document calls the page being read, and how many there are.</summary>
+    [ObservableProperty] public partial string PageName { get; set; } = "";
+    [ObservableProperty] public partial string PageTotal { get; set; } = "";
 
     /// <summary>The newer version waiting to be installed ("0.2.0"), or empty.</summary>
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasUpdate))] public partial string UpdateVersion { get; set; } = "";
     public bool HasUpdate => UpdateVersion.Length > 0;
+
+    /// <summary>
+    /// The window is too narrow for a sidebar beside the page. It then lies over the page while it is needed, and
+    /// whether it is open says nothing about what the reader wants in a wide window.
+    /// </summary>
+    [ObservableProperty] public partial bool IsCompact { get; set; }
+    partial void OnIsCompactChanged(bool value) => IsSidebarOpen = !value && Services.Settings.Current.SidebarOpen;
 
     [ObservableProperty] public partial bool IsSidebarOpen { get; set; }
     [ObservableProperty] public partial double SidebarWidth { get; set; }
@@ -71,12 +83,11 @@ public sealed partial class ShellViewModel : ObservableObject
     public bool IsThumbnailsPanel => Panel == SidebarPanel.Thumbnails;
     public bool IsOutlinePanel => Panel == SidebarPanel.Outline;
     public bool IsHighlightsPanel => Panel == SidebarPanel.Highlights;
+    public bool IsSearchPanel => Panel == SidebarPanel.Search;
 
-    // While a find query is active its results take over the sidebar, as in Preview.
-    public bool ShowSearchResults => ActiveTab?.HasFindQuery == true;
-    public bool ShowThumbnails => !ShowSearchResults && IsThumbnailsPanel;
-    public bool ShowOutline => !ShowSearchResults && IsOutlinePanel;
-    public bool ShowHighlights => !ShowSearchResults && IsHighlightsPanel;
+    /// <summary>Something is being searched for. Its results are a panel of their own, there only meanwhile.</summary>
+    [ObservableProperty] public partial bool IsSearching { get; set; }
+    private SidebarPanel _chosenPanel; // to go back to after a search
 
     public event EventHandler? ActiveTabChanged;
     public event EventHandler? TabsChanged;
@@ -89,9 +100,9 @@ public sealed partial class ShellViewModel : ObservableObject
         get
         {
             var s = Services.Settings.Current;
-            if (s.PageAppearance == PaperTone.Original && s.NightPaperFollowsDarkTheme && _host.IsDarkTheme)
-                return PageAppearance.Night;
-            return (PageAppearance)(int)s.PageAppearance;
+            return s.PageAppearance == PaperTone.Automatic
+                ? _host.IsDarkTheme ? PageAppearance.Night : PageAppearance.Original
+                : (PageAppearance)(int)s.PageAppearance;
         }
     }
 
@@ -105,19 +116,37 @@ public sealed partial class ShellViewModel : ObservableObject
 
         if (oldValue is not null) oldValue.IsSelected = false;
         if (newValue is not null) newValue.IsSelected = true;
-        ZoomLabel = newValue?.ZoomLabel ?? "100%";
-        RaisePanelVisibility();
+        ShowPosition();
+        ShowSearchState();
         ActiveTabChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void ActiveTab_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(DocumentTab.ZoomLabel)) ZoomLabel = ActiveTab?.ZoomLabel ?? "100%";
+        if (e.PropertyName is nameof(DocumentTab.ZoomLabel) or nameof(DocumentTab.PageLabel)) ShowPosition();
+    }
+
+    private void ShowPosition()
+    {
+        if (ActiveTab is not { } tab) return;
+        ZoomLabel = tab.ZoomLabel;
+        PageName = tab.PageName;
+        PageTotal = $"/ {tab.PageCount}";
     }
 
     internal void OnFindStateChanged(DocumentTab tab)
     {
-        if (ReferenceEquals(tab, ActiveTab)) RaisePanelVisibility();
+        if (ReferenceEquals(tab, ActiveTab)) ShowSearchState();
+    }
+
+    /// <summary>
+    /// The results of a search come up with it, and again with its tab, unless the reader has turned to another panel there.
+    /// </summary>
+    private void ShowSearchState()
+    {
+        IsSearching = ActiveTab?.HasFindQuery == true;
+        if (ActiveTab is { } tab && !IsSearching) tab.HasLeftResults = false;
+        Panel = IsSearching && !ActiveTab!.HasLeftResults ? SidebarPanel.Search : _chosenPanel;
     }
 
     partial void OnPanelChanged(SidebarPanel value)
@@ -125,23 +154,27 @@ public sealed partial class ShellViewModel : ObservableObject
         OnPropertyChanged(nameof(IsThumbnailsPanel));
         OnPropertyChanged(nameof(IsOutlinePanel));
         OnPropertyChanged(nameof(IsHighlightsPanel));
-        RaisePanelVisibility();
+        OnPropertyChanged(nameof(IsSearchPanel));
+        if (IsSearching && ActiveTab is { } tab) tab.HasLeftResults = value != SidebarPanel.Search;
+        if (value == SidebarPanel.Search) return;
+        _chosenPanel = value;
         Services.Settings.Update(s => s.SidebarPanel = value);
     }
 
-    private void RaisePanelVisibility()
+    partial void OnIsSidebarOpenChanged(bool value)
     {
-        OnPropertyChanged(nameof(ShowSearchResults));
-        OnPropertyChanged(nameof(ShowThumbnails));
-        OnPropertyChanged(nameof(ShowOutline));
-        OnPropertyChanged(nameof(ShowHighlights));
+        if (!IsCompact) Services.Settings.Update(s => s.SidebarOpen = value);
     }
 
-    partial void OnIsSidebarOpenChanged(bool value) => Services.Settings.Update(s => s.SidebarOpen = value);
+    /// <summary>In a narrow window the sidebar covers the page: it has done its work once something in it was chosen.</summary>
+    public void LeaveSidebar()
+    {
+        if (IsCompact) IsSidebarOpen = false;
+    }
 
     public void ShowPanel(SidebarPanel panel)
     {
-        if (IsSidebarOpen && Panel == panel && !ShowSearchResults) { IsSidebarOpen = false; return; }
+        if (IsSidebarOpen && Panel == panel) { IsSidebarOpen = false; return; }
         Panel = panel;
         IsSidebarOpen = true;
     }
@@ -183,7 +216,7 @@ public sealed partial class ShellViewModel : ObservableObject
         if (!File.Exists(full))
         {
             Services.Recent.Remove(full);
-            _host.Notify(string.Format(Strings.FileMissingFormat, Path.GetFileName(full)));
+            _host.NotifyProblem(string.Format(Strings.FileMissingFormat, Path.GetFileName(full)));
             return null;
         }
 
@@ -198,16 +231,15 @@ public sealed partial class ShellViewModel : ObservableObject
             }
             catch (PdfPasswordRequiredException)
             {
-                try { password = await _host.AskPasswordAsync(Path.GetFileName(full), wrong); }
-                catch (Exception) { password = null; }
+                password = await _host.AskPasswordAsync(Path.GetFileName(full), wrong);
                 if (password is null) return null;
                 wrong = true;
             }
             catch (Exception ex)
             {
-                _host.Notify(string.Format(Strings.OpenFailedFormat, Path.GetFileName(full)));
+                _host.NotifyProblem(string.Format(ReasonFor(ex), Path.GetFileName(full)));
                 // Only for the moment, being locked or half written: it stays in the session for next time.
-                if (restore is not null && IsRestoring && (ex.InnerException is IOException || !await Task.Run(() => DocumentWatcher.IsComplete(full))))
+                if (restore is not null && IsRestoring && (ex is PdfLoadException { Problem: PdfLoadProblem.Unreadable } || !await Task.Run(() => DocumentWatcher.IsComplete(full))))
                     _unopened.Add(restore);
                 return null;
             }
@@ -234,6 +266,31 @@ public sealed partial class ShellViewModel : ObservableObject
         if (activate || ActiveTab is null) ActiveTab = tab;
         Services.Recent.Touch(full, document.Title, document.PageCount, tab.Primary.CurrentPage);
         return tab;
+    }
+
+    private static string ReasonFor(Exception problem) => problem switch
+    {
+        { InnerException: UnauthorizedAccessException } => Strings.OpenDeniedFormat,
+        { InnerException: IOException { HResult: SharingViolation or LockViolation } } => Strings.OpenInUseFormat,
+        PdfLoadException { Problem: PdfLoadProblem.Damaged } => Strings.OpenDamagedFormat,
+        PdfLoadException { Problem: PdfLoadProblem.UnsupportedProtection } => Strings.OpenProtectionFormat,
+        PdfLoadException { Problem: PdfLoadProblem.TooLarge } => Strings.OpenTooLargeFormat,
+        _ => Strings.OpenFailedFormat,
+    };
+
+    private const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
+
+    /// <summary>Fits the pages the way the reader asks for, and new documents from now on too.</summary>
+    public void Fit(DefaultZoomMode mode)
+    {
+        if (ActiveTab?.Active is not { IsPresenting: false } viewport) return;
+        switch (mode)
+        {
+            case DefaultZoomMode.FitPage: viewport.FitPage(); break;
+            case DefaultZoomMode.ActualSize: viewport.ActualSize(); break;
+            default: viewport.FitWidth(); break;
+        }
+        if (Services.Settings.Current.DefaultZoom != mode) Services.Settings.Update(s => s.DefaultZoom = mode);
     }
 
     private static void ApplyDefaultZoom(PdfViewport viewport)
@@ -287,19 +344,13 @@ public sealed partial class ShellViewModel : ObservableObject
         ActiveTab = Tabs[i];
     }
 
-    // ───────────────────────── commands bound from XAML ─────────────────────────
-
-    [RelayCommand]
-    private async Task OpenFileAsync()
+    public async Task OpenFileAsync()
     {
         var files = await _host.PickPdfFilesAsync();
         for (int i = 0; i < files.Count; i++) await OpenAsync(files[i], activate: i == files.Count - 1);
     }
 
-    [RelayCommand] private void ToggleSidebar() => IsSidebarOpen = !IsSidebarOpen;
-    [RelayCommand] private void Find() => _host.ShowFind(null);
-    [RelayCommand] private void ZoomIn() => ActiveTab?.Active.ZoomIn();
-    [RelayCommand] private void ZoomOut() => ActiveTab?.Active.ZoomOut();
+    public void ToggleSidebar() => IsSidebarOpen = !IsSidebarOpen;
 
     // ───────────────────────── settings fan-out ─────────────────────────
 
@@ -367,8 +418,39 @@ public sealed partial class ShellViewModel : ObservableObject
     private readonly List<TabState> _unopened = [];
 
     /// <summary>Says something to the reader in passing.</summary>
-    public void Notify(string message) => _host.Notify(message);
+    public void Notify(string message, string? action = null, Action? run = null) => _host.Notify(message, action, run);
+    public void NotifyProblem(string message) => _host.NotifyProblem(message);
     internal Task<bool?> AskToReloadAsync(DocumentTab tab) => _host.AskToReloadAsync(tab);
+
+    private int _copies;
+
+    /// <summary>
+    /// Puts text on the clipboard once it has been read. For a whole book that takes a moment, and what is copied in the
+    /// meantime counts instead.
+    /// </summary>
+    public async Task CopyAsync(Task<string> reading, string? confirmation = null)
+    {
+        int copy = ++_copies;
+        try
+        {
+            string text = await reading;
+            if (copy != _copies) return;
+            if (text.Length == 0) { Notify(Strings.NothingSelected); return; }
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            Clipboard.Flush(); // so that it outlives the app
+            if (confirmation is not null) Notify(confirmation);
+        }
+        catch (OperationCanceledException) { } // closed meanwhile
+        catch (Exception ex)
+        {
+            App.Log(ex);
+            NotifyProblem(ex is PdfLoadException ? Strings.OutOfReach : Strings.CopyFailed); // another program is holding the clipboard
+        }
+    }
+
+    public void CopyPath(string path) => _ = CopyAsync(Task.FromResult(path), Strings.CopiedPath);
 
     /// <summary>
     /// Opens the document that was being read first, so it is there at once however many others there

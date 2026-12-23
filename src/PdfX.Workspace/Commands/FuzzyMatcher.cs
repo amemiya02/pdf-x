@@ -6,8 +6,7 @@ namespace PdfX.Workspace.Commands;
 /// camel-hump/acronym match such as "fw" → <b>F</b>it <b>W</b>idth) &gt; substring &gt; in-order subsequence.
 /// Within a tier, consecutive and start-of-word matches earn bonuses; gaps, a late first match and long candidates
 /// are penalised. A query with spaces matches each word independently ("tog side" → Toggle Sidebar).</para>
-/// <para>CJK text works through the substring tiers; pinyin is not supported. The hot path does not allocate
-/// (apart from growing the caller's <c>matchedIndices</c> list).</para>
+/// <para>CJK text works through the substring tiers; pinyin is not supported. The hot path does not allocate.</para>
 /// </summary>
 public static class FuzzyMatcher
 {
@@ -31,11 +30,8 @@ public static class FuzzyMatcher
     /// <param name="query">User input; surrounding whitespace is ignored. An empty query matches everything with score 0.</param>
     /// <param name="candidate">Text to match.</param>
     /// <param name="score">Higher is better; only meaningful when the method returns true.</param>
-    /// <param name="matchedIndices">If non-null, cleared and filled with the ascending indices of matched characters in
-    /// <paramref name="candidate"/> (for highlight rendering).</param>
-    public static bool TryMatch(ReadOnlySpan<char> query, string candidate, out int score, List<int>? matchedIndices)
+    public static bool TryMatch(ReadOnlySpan<char> query, string candidate, out int score)
     {
-        matchedIndices?.Clear();
         score = 0;
         candidate ??= "";
         query = query.Trim();
@@ -43,10 +39,10 @@ public static class FuzzyMatcher
 
         bool multiWord = query.ContainsAny(' ', '\t', '　');
         if (!multiWord)
-            return MatchToken(query, candidate, allowFuzzy: true, out score, matchedIndices);
+            return MatchToken(query, candidate, allowFuzzy: true, out score);
 
         // Whole query (with its spaces) as a contiguous match first: "zoom in" → "Zoom In" exact.
-        if (MatchToken(query, candidate, allowFuzzy: false, out score, matchedIndices))
+        if (MatchToken(query, candidate, allowFuzzy: false, out score))
             return true;
 
         int total = 0;
@@ -58,9 +54,8 @@ public static class FuzzyMatcher
             var token = sep < 0 ? rest : rest[..sep];
             rest = sep < 0 ? default : rest[(sep + 1)..];
             if (token.IsEmpty) continue;
-            if (!MatchToken(token, candidate, allowFuzzy: true, out int s, matchedIndices))
+            if (!MatchToken(token, candidate, allowFuzzy: true, out int s))
             {
-                matchedIndices?.Clear();
                 score = 0;
                 return false;
             }
@@ -68,18 +63,10 @@ public static class FuzzyMatcher
             tokens++;
         }
         score = tokens == 0 ? 0 : total / tokens; // keep multi-word scores on the same scale as single words
-        if (matchedIndices is { Count: > 1 })
-        {
-            matchedIndices.Sort();
-            int w = 1;
-            for (int r = 1; r < matchedIndices.Count; r++)
-                if (matchedIndices[r] != matchedIndices[w - 1]) matchedIndices[w++] = matchedIndices[r];
-            matchedIndices.RemoveRange(w, matchedIndices.Count - w);
-        }
         return true;
     }
 
-    private static bool MatchToken(ReadOnlySpan<char> q, string candidate, bool allowFuzzy, out int score, List<int>? output)
+    private static bool MatchToken(ReadOnlySpan<char> q, string candidate, bool allowFuzzy, out int score)
     {
         score = 0;
         ReadOnlySpan<char> c = candidate;
@@ -125,8 +112,6 @@ public static class FuzzyMatcher
         }
 
         score = tier + Math.Clamp(Adjustment(c, idx, m), -MaxAdjust, MaxAdjust);
-        if (output is not null)
-            foreach (int i in idx) output.Add(i);
         return true;
     }
 

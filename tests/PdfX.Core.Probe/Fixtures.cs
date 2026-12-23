@@ -134,7 +134,8 @@ internal static partial class Fixtures
             kids.Add(page);
         }
         w.Set(pages, $"<< /Type /Pages /Kids [{string.Join(" ", kids.Select(k => $"{k} 0 R"))}] /Count {kids.Count} >>");
-        w.Set(catalog, $"<< /Type /Catalog /Pages {pages} 0 R /PageLabels << /Nums [0 << /S /r >> 2 << /S /D >>] >> >>");
+        int labels = w.Add("<< /Nums [0 << /S /r >> 2 << /S /D >>] >>");
+        w.Set(catalog, $"<< /Type /Catalog /Pages {pages} 0 R /PageLabels {labels} 0 R >>");
         int info = w.Add("<< /Title (Lines) /Producer (Probe) /Keywords (a, b) /CreationDate (D:20240229133015+08'00') /ModDate (D:2025) >>");
         w.Save(path, catalog, info);
     }
@@ -221,6 +222,38 @@ internal static partial class Fixtures
             output[k] = (byte)(data[k] ^ s[(s[i] + s[j]) & 255]);
         }
         return output;
+    }
+
+    /// <summary>
+    /// The same document with its objects far apart, and where each of them is. PDFium reads by the block: only so can one
+    /// object be lost by itself.
+    /// </summary>
+    public static IReadOnlyList<(long Offset, long Length)> Spread(string source, string target)
+    {
+        byte[] bytes = File.ReadAllBytes(source);
+        string text = Encoding.Latin1.GetString(bytes);
+        int xref = int.Parse(text[(text.LastIndexOf("startxref", StringComparison.Ordinal) + 10)..].Split('\n')[0], CultureInfo.InvariantCulture);
+        string[] table = text[xref..].Split('\n');
+        int[] from = [.. table.Skip(3).TakeWhile(l => l.EndsWith(" n ", StringComparison.Ordinal)).Select(l => int.Parse(l[..10], CultureInfo.InvariantCulture)), xref];
+        using var output = new MemoryStream();
+        void Write(string s) => output.Write(Encoding.Latin1.GetBytes(s));
+        void Pad() => Write(new string(' ', 2047) + "\n");
+        output.Write(bytes.AsSpan(0, from[0]));
+        var places = new List<(long, long)>();
+        for (int i = 0; i + 1 < from.Length; i++)
+        {
+            Pad();
+            places.Add((output.Position, from[i + 1] - from[i]));
+            output.Write(bytes.AsSpan(from[i]..from[i + 1]));
+        }
+        Pad();
+        long start = output.Position;
+        Write(string.Join('\n', table.Take(3)) + "\n");
+        foreach (var (offset, _) in places) Write(offset.ToString("D10", CultureInfo.InvariantCulture) + " 00000 n \n");
+        string trailer = text[text.LastIndexOf("trailer", StringComparison.Ordinal)..];
+        Write(trailer[..trailer.IndexOf("startxref", StringComparison.Ordinal)] + $"startxref\n{start}\n%%EOF\n");
+        File.WriteAllBytes(target, output.ToArray());
+        return places;
     }
 
     private sealed class PdfWriter

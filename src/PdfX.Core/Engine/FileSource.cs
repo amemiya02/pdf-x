@@ -14,36 +14,41 @@ namespace PdfX.Core.Engine;
 /// </summary>
 internal sealed unsafe class FileSource : IDisposable
 {
-    private readonly SafeFileHandle _handle;
-    private readonly bool _ownsHandle;
+    private readonly SharedFile _file;
+    private bool _isDisposed;
     private GCHandle _self;
 
     public Pdfium.FPDF_FILEACCESS* Access { get; private set; }
     public long Length { get; }
+    /// <summary>
+    /// How often a part of the file could not be read. PDFium takes such a part for an empty one and mostly says nothing:
+    /// see <see cref="NativeDocument.Read"/>. PDFium thread only.
+    /// </summary>
+    public int FailedReads { get; private set; }
 
     /// <summary>Length and time of the open file itself, which its path may no longer lead to.</summary>
-    public (long Length, DateTime WriteTimeUtc) Stamp => (RandomAccess.GetLength(_handle), File.GetLastWriteTimeUtc(_handle));
+    public (long Length, DateTime WriteTimeUtc) Stamp => (RandomAccess.GetLength(_file.Handle), File.GetLastWriteTimeUtc(_file.Handle));
 
     public FileSource(string path)
-        : this(File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.RandomAccess), ownsHandle: true)
+        : this(new SharedFile(File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.RandomAccess)))
     {
     }
 
-    /// <summary>A second reader of the same open file, which keeps working when the path is gone. Must not outlive <paramref name="other"/>.</summary>
-    public FileSource(FileSource other) : this(other._handle, ownsHandle: false)
+    /// <summary>A second reader of the same open file, which keeps working when the path is gone, and may outlive <paramref name="other"/>.</summary>
+    public FileSource(FileSource other) : this(other._file)
     {
     }
 
-    private FileSource(SafeFileHandle handle, bool ownsHandle)
+    private FileSource(SharedFile file)
     {
-        _handle = handle;
-        _ownsHandle = ownsHandle;
+        _file = file;
+        _file.AddReader();
         try
         {
-            Length = RandomAccess.GetLength(_handle);
+            Length = RandomAccess.GetLength(_file.Handle);
             // FPDF_FILEACCESS carries a 32-bit length on Windows.
             if (Length > uint.MaxValue)
-                throw new PdfLoadException("Files larger than 4 GB are not supported.");
+                throw new PdfLoadException("Files larger than 4 GB are not supported.") { Problem = PdfLoadProblem.TooLarge };
 
             _self = GCHandle.Alloc(this);
             Access = (Pdfium.FPDF_FILEACCESS*)NativeMemory.AllocZeroed((nuint)sizeof(Pdfium.FPDF_FILEACCESS));
@@ -77,7 +82,7 @@ internal sealed unsafe class FileSource : IDisposable
             int filled = 0;
             while (filled < Sample && offset + filled < Length)
             {
-                int read = RandomAccess.Read(_handle, buffer.AsSpan(filled), offset + filled);
+                int read = RandomAccess.Read(_file.Handle, buffer.AsSpan(filled), offset + filled);
                 if (read <= 0)
                     break;
                 filled += read;
@@ -94,7 +99,7 @@ internal sealed unsafe class FileSource : IDisposable
         for (long offset = 0; offset < Length;)
         {
             ct.ThrowIfCancellationRequested();
-            int read = RandomAccess.Read(_handle, buffer, offset);
+            int read = RandomAccess.Read(_file.Handle, buffer, offset);
             if (read <= 0)
                 throw new EndOfStreamException("The file became shorter while it was copied.");
             target.Write(buffer, 0, read);
@@ -105,16 +110,20 @@ internal sealed unsafe class FileSource : IDisposable
     [UnmanagedCallersOnly]
     private static int GetBlock(nint param, uint position, byte* buffer, uint size)
     {
+        FileSource? source = null;
         try
         {
-            var source = (FileSource)GCHandle.FromIntPtr(param).Target!;
+            source = (FileSource)GCHandle.FromIntPtr(param).Target!;
             var span = new Span<byte>(buffer, checked((int)size));
             long offset = position;
             while (!span.IsEmpty)
             {
-                int read = RandomAccess.Read(source._handle, span, offset);
-                if (read <= 0)
-                    return 0; // file shrank underneath us
+                int read = RandomAccess.Read(source._file.Handle, span, offset);
+                if (read <= 0) // file shrank underneath us
+                {
+                    source.FailedReads++;
+                    return 0;
+                }
                 span = span[read..];
                 offset += read;
             }
@@ -123,6 +132,7 @@ internal sealed unsafe class FileSource : IDisposable
         catch
         {
             // An exception must never unwind into native code.
+            if (source is not null) source.FailedReads++;
             return 0;
         }
     }
@@ -136,7 +146,19 @@ internal sealed unsafe class FileSource : IDisposable
         }
         if (_self.IsAllocated)
             _self.Free();
-        if (_ownsHandle)
-            _handle.Dispose();
+        if (!Interlocked.Exchange(ref _isDisposed, true))
+            _file.RemoveReader();
+    }
+
+    /// <summary>An open file, closed when its last reader is done with it.</summary>
+    private sealed class SharedFile(SafeFileHandle handle)
+    {
+        private int _readers;
+        public SafeFileHandle Handle => handle;
+        public void AddReader() => Interlocked.Increment(ref _readers);
+        public void RemoveReader()
+        {
+            if (Interlocked.Decrement(ref _readers) == 0) handle.Dispose();
+        }
     }
 }

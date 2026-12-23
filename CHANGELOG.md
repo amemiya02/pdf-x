@@ -4,6 +4,60 @@ All notable changes to pdf-x are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **The page number is always in sight**, in the title bar. Click it, or press `Ctrl+G`, and type a page.
+- **Undo for highlights** (`Ctrl+Z` / `Ctrl+Y`): making, recolouring, deleting and editing a note.
+  Deleting one also offers Undo on the spot. With Vim keys, `Ctrl+Y` scrolls unless there is something to redo.
+- Search results are a sidebar panel of their own, so you can look at the contents and come back.
+- The sidebar says how many highlights there are, and exports them from there.
+- A list of all open documents beside the tabs when there are more than fit.
+- Commands are found in the palette by their English and their Chinese names.
+
+### Changed
+
+- **Windows can be narrow.** The title bar gives way step by step, the sidebar slides over the page
+  instead of squeezing it, and search, palette and start page fit. Before, tabs disappeared and
+  buttons lay on top of each other.
+- **Searching again is about 150 times faster.** The first search in a 1,200-page book still takes
+  two seconds to go through all of it, but the next one takes 12 ms.
+- **Documents with a long table of contents open faster**: in the same book the first page no longer
+  waits 200 ms for it, and links work at once instead of after two seconds.
+- Failures say why, and stay until you close them: a damaged file, one that another program has
+  locked, one you may not read, a scan without text to search, a regular expression with a mistake.
+- The **⋯** menu is down from 21 entries to 15. Theme and language are in **Settings**, the check for
+  updates is in **About** and the palette, and highlights are exported from the sidebar.
+- Thumbnails take the colour of the paper: no more white pages beside Night paper.
+- Results of a search begin with a whole word.
+- **Paper: Automatic** is Night while the app is dark. It replaces the separate setting.
+- A new document opens at the last fit you chose (width, page or actual size).
+
+### Removed
+
+- Settings that had one right answer: smooth scrolling and reloading changed files are always on. The
+  default zoom and the print size are remembered from when you last chose them. The rest of
+  **Settings** is down from 15 choices to 9.
+
+### Fixed
+
+- Highlighting a selection that reaches beyond the pages near the screen marked nothing on the others,
+  although the highlights were listed.
+- A damaged page ended the search. Now it is passed over, and the result says how many pages could not be read.
+- A protected document opened from Explorer often failed without asking for its password.
+- While a file could not be read, such as on a network drive that was gone for a moment, its pages were
+  taken for empty: no text, no links, highlights lost, white gaps in a saved copy. Now nothing incomplete
+  is kept, what is missing on screen comes back by itself, and what you type into a form meanwhile is
+  filled in then.
+- Copying a long selection could leave out pages without a word.
+- A slow regular expression could not be stopped, and showed nothing until it had been through every page.
+- A link or search result that took a moment to look up could still move the page after you had gone
+  somewhere else.
+- One unknown value in the settings file, such as from a newer version, reset every setting; in the
+  session file it lost every tab.
+- Typing `:12` in the palette also listed unrelated commands.
+
 ## [0.1.3] - 2026-12-22
 
 ### Added
@@ -100,6 +154,7 @@ The first release.
 - A start page that shows recent documents by their first page.
 - English and Simplified Chinese, following Windows by default.
 
+[Unreleased]: https://github.com/amemiya02/pdf-x/compare/v0.1.3...main
 [0.1.3]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.3
 [0.1.2]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.2
 [0.1.1]: https://github.com/amemiya02/pdf-x/releases/tag/v0.1.1

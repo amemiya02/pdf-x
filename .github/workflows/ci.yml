@@ -19,7 +19,7 @@ jobs:
           global-json-file: global.json
 
       - name: Build
-        run: dotnet build src/PdfX/PdfX.csproj -c Release
+        run: dotnet build PdfX.slnx -c Release
 
       - name: Engine checks
         run: dotnet run -c Release --project tests/PdfX.Core.Probe
