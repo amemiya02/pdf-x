@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -83,7 +84,7 @@ internal static class VersionedJsonFile
         T? parsed;
         try
         {
-            parsed = JsonSerializer.Deserialize(bytes, typeInfo);
+            parsed = JsonSerializer.Deserialize(ToPlainUtf8(bytes), typeInfo);
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
@@ -96,6 +97,19 @@ internal static class VersionedJsonFile
             return JsonFileStatus.NewerVersion;
         value = parsed;
         return JsonFileStatus.Ok;
+    }
+
+    /// <summary>
+    /// The content as the JSON reader wants it: UTF-8 without a byte-order mark. pdf-x writes no mark, but some editors do, and
+    /// Windows PowerShell does so in UTF-8 and in UTF-16.
+    /// </summary>
+    private static ReadOnlySpan<byte> ToPlainUtf8(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.StartsWith(Encoding.UTF8.Preamble))
+            return bytes[Encoding.UTF8.Preamble.Length..];
+        if (bytes.StartsWith(Encoding.Unicode.Preamble))
+            return Encoding.UTF8.GetBytes(Encoding.Unicode.GetString(bytes[Encoding.Unicode.Preamble.Length..]));
+        return bytes;
     }
 
     public static byte[] Serialize<T>(T value, JsonTypeInfo<T> typeInfo) =>

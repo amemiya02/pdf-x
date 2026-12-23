@@ -6,6 +6,11 @@ All notable changes to pdf-x are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A settings file that was edited by hand and saved with a byte-order mark, as some editors and Windows PowerShell do,
+  no longer resets all settings. The same goes for the files with the tabs, recent documents and highlights.
+
 ## [0.1.4] - 2026-12-23
 
 ### Added

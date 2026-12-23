@@ -1,3 +1,5 @@
+using System.Text;
+using PdfX.Workspace.Notes;
 using PdfX.Workspace.Recent;
 using PdfX.Workspace.Session;
 using PdfX.Workspace.Settings;
@@ -153,6 +155,51 @@ internal static class StoreTests
             T.True(File.Exists(path + ".bak"));
             T.True(!File.Exists(path));
         });
+
+        // Encoding.UTF8 and Encoding.Unicode write a byte-order mark first, as some editors and Windows PowerShell do.
+        foreach (var encoding in new[] { Encoding.UTF8, Encoding.Unicode })
+        {
+            T.Add($"files saved with a byte-order mark are read like any other: {encoding.WebName}", async () =>
+            {
+                string root = T.TempDir();
+                string Save(string name, string json)
+                {
+                    string path = Path.Combine(root, name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.WriteAllText(path, json, encoding);
+                    return path;
+                }
+
+                string settings = Save("settings.json", """{ "schemaVersion": 1, "theme": "Dark", "editorCommand": "编辑 %f" }""");
+                Save("session.json", """{ "schemaVersion": 1, "tabs": [ { "filePath": "C:\\论文.pdf", "pageIndex": 3 } ] }""");
+                Save("recent.json", """{ "positions": { "C:\\a.pdf": { "pageIndex": 7 } } }""");
+                Save("notes/d.json", """{ "schemaVersion": 1, "documentId": "d", "highlights": [ { "id": "1", "text": "中文" } ] }""");
+
+                var store = new SettingsStore(root, Fast);
+                T.Eq(AppTheme.Dark, store.Current.Theme);
+                T.Eq("编辑 %f", store.Current.EditorCommand);
+                T.Eq(@"C:\论文.pdf", new SessionStore(root).Load().Tabs.Single().FilePath);
+                T.True(new RecentFilesStore(root).TryGetPosition(@"C:\a.pdf", out var position) && position.PageIndex == 7);
+                T.Eq("中文", (await new NotesStore(root).LoadAsync("d", "d.pdf")).Highlights.Single().Text);
+                T.Eq(0, Directory.GetFiles(root, "*.bak", SearchOption.AllDirectories).Length, "nothing was wrong with the files");
+
+                store.Update(s => s.VimKeys = false);
+                await store.FlushAsync();
+                T.Eq((byte)'{', File.ReadAllBytes(settings)[0], "written without a mark");
+                T.Eq(AppTheme.Dark, new SettingsStore(root).Current.Theme);
+
+                // What is wrong behind the mark is still noticed, and kept as it was.
+                Save("settings.json", "{ \"theme\": \"Dark\", oops");
+                byte[] damaged = File.ReadAllBytes(settings);
+                T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+                T.Seq(damaged, File.ReadAllBytes(settings + ".bak"));
+                Save("settings.json", """{ "schemaVersion": 99, "theme": "Dark" }""");
+                T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+                T.True(File.Exists(settings + ".v99.bak"));
+                File.WriteAllBytes(settings, encoding.GetPreamble());
+                T.Eq(AppTheme.System, new SettingsStore(root).Current.Theme);
+            });
+        }
 
         T.Add("settings: a value it does not know costs that setting, not all of them", async () =>
         {
